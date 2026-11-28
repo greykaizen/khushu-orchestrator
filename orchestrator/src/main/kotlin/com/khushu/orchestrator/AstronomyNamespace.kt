@@ -1,6 +1,8 @@
 package com.khushu.orchestrator
 
 import com.khushu.orchestrator.config.AltitudeConventions
+import com.khushu.orchestrator.config.HilalForecastDay
+import com.khushu.orchestrator.config.HilalReport
 import com.khushu.orchestrator.config.LunarPosition
 import com.khushu.orchestrator.config.Location
 import com.khushu.orchestrator.config.MonthlyMoonTrack
@@ -12,6 +14,7 @@ import com.khushu.orchestrator.config.SolarDayTrack
 import com.khushu.orchestrator.config.SolarEvents
 import com.khushu.orchestrator.config.SolarPosition
 import com.khushu.orchestrator.config.SunTrack
+import com.khushu.orchestrator.config.UpcomingMoonPhase
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -32,6 +35,7 @@ class AstronomyNamespace internal constructor(private val o: KhushuOrchestrator)
 
     val sun = SunNamespace(o)
     val moon = MoonNamespace(o)
+    val hilal = HilalNamespace(o)
 
     /** Equinoxes and solstices for a civil [year]. */
     fun seasons(year: Int): Seasons = o.engine.astronomy.seasons(year)
@@ -120,5 +124,29 @@ class AstronomyNamespace internal constructor(private val o: KhushuOrchestrator)
         /** Human-readable phase name for a phase angle in degrees. */
         fun phaseName(phaseAngleDeg: Double): String =
             o.engine.astronomy.moon.phaseName(phaseAngleDeg)
+
+        /** Next new moon (0° conjunction) at or after [after]. */
+        fun nextNewMoon(after: Instant): UpcomingMoonPhase? =
+            o.engine.astronomy.moon.nextNewMoon(after)
+
+        /** Next full moon (180°) at or after [after]. */
+        fun nextFullMoon(after: Instant): UpcomingMoonPhase? =
+            o.engine.astronomy.moon.nextFullMoon(after)
+    }
+
+    /** Crescent-sighting (hilal) visibility reports anchored to local sunset. */
+    class HilalNamespace internal constructor(private val o: KhushuOrchestrator) {
+
+        /** Crescent visibility report anchored to local sunset on [date], or null on polar days. */
+        fun visibility(location: Location, date: LocalDate, zoneId: ZoneId): HilalReport? =
+            o.engine.astronomy.hilal.visibility(location, date, zoneId)
+
+        /** Multi-evening sighting forecast starting from [from] for [nights] evenings (1..60). */
+        fun forecast(
+            location: Location,
+            from: LocalDate,
+            zoneId: ZoneId,
+            nights: Int = 8,
+        ): List<HilalForecastDay> = o.engine.astronomy.hilal.forecast(location, from, zoneId, nights)
     }
 }

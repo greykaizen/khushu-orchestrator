@@ -241,6 +241,9 @@ class KhushuOrchestrator(
     /** Centralized bookmarks + reading stats — see [ObservanceNamespace]. */
     val observance = ObservanceNamespace(this)
 
+    /** Pure notification schedule planner + deep-link/push contracts — see [NotificationNamespace]. */
+    val notifications = NotificationNamespace(this)
+
     /**
      * Release SQLite connections and any closeable data-layer state on process
      * teardown. The data layer's close runs ON the single SQLite thread — an

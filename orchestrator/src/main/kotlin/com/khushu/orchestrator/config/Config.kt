@@ -83,6 +83,12 @@ typealias DayMoon = com.khushu.engine.astronomy.DayMoon
 typealias MonthlyMoonTrack = com.khushu.engine.astronomy.MonthlyMoonTrack
 typealias AltitudeConventions = com.khushu.engine.astronomy.AltitudeConventions
 typealias Seasons = com.khushu.engine.astronomy.Seasons
+typealias UpcomingMoonPhase = com.khushu.engine.astronomy.UpcomingMoonPhase
+typealias YallopGrade = com.khushu.engine.astronomy.YallopGrade
+typealias OdehZone = com.khushu.engine.astronomy.OdehZone
+typealias SightingVerdict = com.khushu.engine.astronomy.SightingVerdict
+typealias HilalReport = com.khushu.engine.astronomy.HilalReport
+typealias HilalForecastDay = com.khushu.engine.astronomy.HilalForecastDay
 
 // ── qada (excused-range) configuration + results ───────────────────────────
 // Qada's types are nested inside `object Qada`; Kotlin cannot dereference a
