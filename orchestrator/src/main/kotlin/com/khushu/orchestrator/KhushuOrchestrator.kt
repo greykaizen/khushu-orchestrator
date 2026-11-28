@@ -36,6 +36,8 @@ data class DaySettings(
         com.khushu.data.adaptive.EveningStart.MAGHRIB,
     /** Max adaptive action buttons/sections. */
     val maxSections: Int = 2,
+    /** Tabular Hijri day offset (determines Ramadan context for interval delays). */
+    val hijriOffsetDays: Int = 0,
 ) {
     init {
         require(maxSections in 1..6) { "maxSections must be 1..6" }
@@ -328,11 +330,25 @@ class KhushuOrchestrator(
         // O(1) slug lookups per probe; the index is built once per process.
         val bySlug = duaSlugIndex()
 
+        val hijri = runCatching {
+            engine.calendar.hijri(key.date, key.settings.hijriOffsetDays)
+        }.getOrNull()
+        val nextHijri = runCatching {
+            engine.calendar.hijri(key.date.plusDays(1), key.settings.hijriOffsetDays)
+        }.getOrNull()
         val times = engine.prayer.times(
-            key.location, key.date, key.settings.prayerConfig,
+            key.location,
+            key.date,
+            key.settings.prayerConfig,
+            key.zoneId,
+            isRamadan = hijri?.month == 9,
         )
         val nextFajr = engine.prayer.times(
-            key.location, key.date.plusDays(1), key.settings.prayerConfig,
+            key.location,
+            key.date.plusDays(1),
+            key.settings.prayerConfig,
+            key.zoneId,
+            isRamadan = nextHijri?.month == 9,
         ).fajr.raw
 
         val anchors = dua.anchors(times, nextFajr)

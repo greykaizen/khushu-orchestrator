@@ -92,91 +92,52 @@ internal object NotificationPlanner {
             val anchor = occ.instant ?: continue
             val prayerId = occasionId(occ) ?: continue
             val rule = rules[prayerId] ?: continue
-            if (!rule.enabled) continue
-
             val isFard = occ.category == PrayerOccasionCategory.OBLIGATORY
-            val triggerWeekday = anchor.atZone(zone).dayOfWeek.value
-            val dayAllowed = rule.repeatDaily || triggerWeekday in rule.weekdays
-            if (!dayAllowed) continue
+            schedulePrayerSlotNotification(
+                prayerId = prayerId,
+                anchor = anchor,
+                isFard = isFard,
+                rule = rule,
+                date = date,
+                zone = zone,
+                request = request,
+                out = out,
+            )
+        }
 
-            val sound = effectiveSound(rule, prayerId, request.prayerMode)
-            val atTimeTier = if (rule.alarmClockMode) DeliveryTier.ALARM_CLOCK else DeliveryTier.EXACT
-            val atTimeChannel = if (sound.kind == NotificationSoundKind.FULL_ADHAN) {
-                NotificationChannelKey.PRAYERS_ADHAN
-            } else {
-                NotificationChannelKey.PRAYERS_HIGH
-            }
-
-            // 1. Pre-prayer (or fasting Suhoor / Iftar lead).
-            val fastingLead = when {
-                request.prayerMode.fasting && prayerId == "fajr" -> request.prayerMode.suhoorLeadMinutes
-                request.prayerMode.fasting && prayerId == "maghrib" -> request.prayerMode.iftarLeadMinutes
-                else -> null
-            }
-            val effectiveLead = fastingLead ?: if (rule.prePrayerEnabled) rule.leadMinutes else 0
-            if (effectiveLead > 0) {
-                val preTrigger = anchor.minusMinutes(effectiveLead.toLong())
-                val preTitle = when {
-                    request.prayerMode.fasting && prayerId == "fajr" ->
-                        NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_SUHOOR_TITLE, listOf(effectiveLead.toString()))
-                    request.prayerMode.fasting && prayerId == "maghrib" ->
-                        NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_IFTAR_TITLE, listOf(effectiveLead.toString()))
-                    else -> NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_PRE_TITLE, listOf(prayerId, effectiveLead.toString()))
-                }
-                val preBody = when {
-                    request.prayerMode.fasting && prayerId == "fajr" ->
-                        NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_SUHOOR_BODY, listOf(effectiveLead.toString()))
-                    request.prayerMode.fasting && prayerId == "maghrib" ->
-                        NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_IFTAR_BODY, listOf(effectiveLead.toString()))
-                    else -> NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_PRE_BODY, listOf(prayerId, effectiveLead.toString()))
-                }
-                out += PlannedNotification(
-                    stableId = "pre_prayer:$date:$prayerId",
-                    dedupKey = "pre_prayer:${date}:$prayerId:${preTrigger.epochSecond}",
-                    collapseKey = "prayer_pre:$prayerId",
-                    category = NotificationCategory.PRE_PRAYER,
-                    channelKey = NotificationChannelKey.PRAYERS_PRE,
-                    deliveryTier = DeliveryTier.EXACT,
-                    triggerAt = preTrigger,
-                    priority = NotificationPriority.HIGH,
-                    soundSpec = NotificationSoundSpec(NotificationSoundKind.SYSTEM_DEFAULT),
-                    title = preTitle,
-                    body = preBody,
-                    deepLink = KhushuDeepLink.PrayerTimes(prayerId = prayerId, epochDay = date.toEpochDay()),
-                    actions = if (isFard) listOf(NotificationActionKind.MARK_PRAYED) else emptyList(),
-                    metadata = mapOf(
-                        "prayerId" to prayerId,
-                        "anchorEpochMs" to anchor.toEpochMilli().toString(),
-                        "leadMinutes" to effectiveLead.toString(),
-                    ),
+        // Additional astronomical timing rows (Zawaal solar noon & Sunset) share the exact same
+        // pre-reminder + at-time scheduling pipeline as occasions when opted in.
+        rules["zawaal"]?.takeIf { it.enabled }?.let { zawaalRule ->
+            val peak = runCatching {
+                o.astronomy.sun.phases(request.location, date, zone).solarNoon
+            }.getOrNull() ?: model.prayerTimes.dhuhr.raw
+            if (peak != null) {
+                schedulePrayerSlotNotification(
+                    prayerId = "zawaal",
+                    anchor = peak,
+                    isFard = false,
+                    rule = zawaalRule,
+                    date = date,
+                    zone = zone,
+                    request = request,
+                    out = out,
                 )
             }
-
-            // 2. At-time alert (fires independently of pre-prayer!).
-            if (rule.atTimeEnabled) {
-                val (title, body) = atTimeText(prayerId, anchor, request.prayerMode)
-                val actions = buildList {
-                    if (isFard) add(NotificationActionKind.MARK_PRAYED)
-                    if (sound.kind == NotificationSoundKind.FULL_ADHAN) add(NotificationActionKind.STOP_ADHAN)
-                }
-                out += PlannedNotification(
-                    stableId = "prayer:$date:$prayerId",
-                    dedupKey = "prayer:$date:$prayerId:${anchor.epochSecond}",
-                    collapseKey = "prayer:$prayerId",
-                    category = NotificationCategory.PRAYER,
-                    channelKey = atTimeChannel,
-                    deliveryTier = atTimeTier,
-                    triggerAt = anchor,
-                    priority = if (isFard) NotificationPriority.CRITICAL else NotificationPriority.HIGH,
-                    soundSpec = sound,
-                    title = title,
-                    body = body,
-                    deepLink = KhushuDeepLink.PrayerTimes(prayerId = prayerId, epochDay = date.toEpochDay()),
-                    actions = actions,
-                    metadata = mapOf(
-                        "prayerId" to prayerId,
-                        "anchorEpochMs" to anchor.toEpochMilli().toString(),
-                    ),
+        }
+        rules["sunset"]?.takeIf { it.enabled }?.let { sunsetRule ->
+            val sunsetAnchor = model.prayerTimes.sunset.adjusted
+                ?: model.prayerTimes.solarSunset
+                ?: runCatching { o.astronomy.sun.phases(request.location, date, zone).sunset }.getOrNull()
+            if (sunsetAnchor != null) {
+                schedulePrayerSlotNotification(
+                    prayerId = "sunset",
+                    anchor = sunsetAnchor,
+                    isFard = false,
+                    rule = sunsetRule,
+                    date = date,
+                    zone = zone,
+                    request = request,
+                    out = out,
                 )
             }
         }
@@ -198,6 +159,101 @@ internal object NotificationPlanner {
                 body = NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_JUMUAH_BODY),
                 deepLink = KhushuDeepLink.SurahAyah(surahNo = 18, ayahNo = 1),
                 actions = listOf(NotificationActionKind.BOOKMARK),
+            )
+        }
+    }
+
+    private fun schedulePrayerSlotNotification(
+        prayerId: String,
+        anchor: Instant,
+        isFard: Boolean,
+        rule: PrayerAlarmRule,
+        date: LocalDate,
+        zone: ZoneId,
+        request: NotificationPlanRequest,
+        out: MutableList<PlannedNotification>,
+    ) {
+        if (!rule.enabled) return
+        val triggerWeekday = anchor.atZone(zone).dayOfWeek.value
+        val dayAllowed = rule.repeatDaily || triggerWeekday in rule.weekdays
+        if (!dayAllowed) return
+
+        val sound = effectiveSound(rule, prayerId, request.prayerMode)
+        val atTimeTier = if (rule.alarmClockMode) DeliveryTier.ALARM_CLOCK else DeliveryTier.EXACT
+        val atTimeChannel = if (sound.kind == NotificationSoundKind.FULL_ADHAN) {
+            NotificationChannelKey.PRAYERS_ADHAN
+        } else {
+            NotificationChannelKey.PRAYERS_HIGH
+        }
+
+        val fastingLead = when {
+            request.prayerMode.fasting && prayerId == "fajr" -> request.prayerMode.suhoorLeadMinutes
+            request.prayerMode.fasting && prayerId == "maghrib" -> request.prayerMode.iftarLeadMinutes
+            else -> null
+        }
+        val effectiveLead = fastingLead ?: if (rule.prePrayerEnabled) rule.leadMinutes else 0
+        if (effectiveLead > 0) {
+            val preTrigger = anchor.minusMinutes(effectiveLead.toLong())
+            val preTitle = when {
+                request.prayerMode.fasting && prayerId == "fajr" ->
+                    NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_SUHOOR_TITLE, listOf(effectiveLead.toString()))
+                request.prayerMode.fasting && prayerId == "maghrib" ->
+                    NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_IFTAR_TITLE, listOf(effectiveLead.toString()))
+                else -> NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_PRE_TITLE, listOf(prayerId, effectiveLead.toString()))
+            }
+            val preBody = when {
+                request.prayerMode.fasting && prayerId == "fajr" ->
+                    NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_SUHOOR_BODY, listOf(effectiveLead.toString()))
+                request.prayerMode.fasting && prayerId == "maghrib" ->
+                    NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_IFTAR_BODY, listOf(effectiveLead.toString()))
+                else -> NotificationTextSpec.Template(NotificationTemplateKeys.PRAYER_PRE_BODY, listOf(prayerId, effectiveLead.toString()))
+            }
+            out += PlannedNotification(
+                stableId = "pre_prayer:$date:$prayerId",
+                dedupKey = "pre_prayer:$date:$prayerId:${preTrigger.epochSecond}",
+                collapseKey = "prayer_pre:$prayerId",
+                category = NotificationCategory.PRE_PRAYER,
+                channelKey = NotificationChannelKey.PRAYERS_PRE,
+                deliveryTier = DeliveryTier.EXACT,
+                triggerAt = preTrigger,
+                priority = NotificationPriority.HIGH,
+                soundSpec = NotificationSoundSpec(NotificationSoundKind.SYSTEM_DEFAULT),
+                title = preTitle,
+                body = preBody,
+                deepLink = KhushuDeepLink.PrayerTimes(prayerId = prayerId, epochDay = date.toEpochDay()),
+                actions = if (isFard) listOf(NotificationActionKind.MARK_PRAYED) else emptyList(),
+                metadata = mapOf(
+                    "prayerId" to prayerId,
+                    "anchorEpochMs" to anchor.toEpochMilli().toString(),
+                    "leadMinutes" to effectiveLead.toString(),
+                ),
+            )
+        }
+
+        if (rule.atTimeEnabled) {
+            val (title, body) = atTimeText(prayerId, anchor, request.prayerMode)
+            val actions = buildList {
+                if (isFard) add(NotificationActionKind.MARK_PRAYED)
+                if (sound.kind == NotificationSoundKind.FULL_ADHAN) add(NotificationActionKind.STOP_ADHAN)
+            }
+            out += PlannedNotification(
+                stableId = "prayer:$date:$prayerId",
+                dedupKey = "prayer:$date:$prayerId:${anchor.epochSecond}",
+                collapseKey = "prayer:$prayerId",
+                category = NotificationCategory.PRAYER,
+                channelKey = atTimeChannel,
+                deliveryTier = atTimeTier,
+                triggerAt = anchor,
+                priority = if (isFard) NotificationPriority.CRITICAL else NotificationPriority.HIGH,
+                soundSpec = sound,
+                title = title,
+                body = body,
+                deepLink = KhushuDeepLink.PrayerTimes(prayerId = prayerId, epochDay = date.toEpochDay()),
+                actions = actions,
+                metadata = mapOf(
+                    "prayerId" to prayerId,
+                    "anchorEpochMs" to anchor.toEpochMilli().toString(),
+                ),
             )
         }
     }

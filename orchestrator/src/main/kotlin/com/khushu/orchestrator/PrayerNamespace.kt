@@ -1,6 +1,7 @@
 package com.khushu.orchestrator
 
 import com.khushu.engine.prayer.PrayerStatus
+import com.khushu.orchestrator.config.AutoSettings
 import com.khushu.orchestrator.config.PrayerEntry
 import com.khushu.orchestrator.config.PrayerOccasionCategory
 import com.khushu.orchestrator.config.PrayerOccurrence
@@ -10,6 +11,7 @@ import com.khushu.orchestrator.config.PrayerJumuah
 import com.khushu.orchestrator.config.PrayerLogRecord
 import com.khushu.orchestrator.config.PrayerStreakStats
 import com.khushu.orchestrator.config.PrayerTravelFacts
+import com.khushu.orchestrator.config.RegionalPrayerDefaults
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -145,13 +147,26 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
     }
 
     /**
-     * Preparatory fast boundary (a conventional margin before Fajr) from the
-     * cached day's configuration — the host never recomputes it.
+     * Preparatory fast boundary (a conventional margin before Fajr) derived directly
+     * from the cached [DayModel] so zone/Ramadan rules stay consistent without recomputing.
      */
-    suspend fun imsak(key: DayKey, minutesBeforeFajr: Int = 10): Instant? =
-        o.engine.prayer.windows.imsak(
-            key.location, key.date, minutesBeforeFajr, key.settings.prayerConfig,
-        )
+    suspend fun imsak(key: DayKey, minutesBeforeFajr: Int = 10): Instant? {
+        val model = o.dayModel(key)
+        val fajr = model.prayerTimes.fajr.adjusted ?: model.prayerTimes.fajr.raw ?: return null
+        return fajr.minusSeconds(minutesBeforeFajr * 60L)
+    }
+
+    /** Primary auto-detected regional prayer preset for an ISO-3166 country code, if mapped. */
+    fun autoDefaultsForCountry(countryCode: String?): RegionalPrayerDefaults? =
+        AutoSettings.forCountry(countryCode)
+
+    /** All regional authority options available for an ISO-3166 country code. */
+    fun autoOptionsForCountry(countryCode: String?): List<RegionalPrayerDefaults> =
+        AutoSettings.optionsForCountry(countryCode)
+
+    /** Best-effort offline IANA [ZoneId] for a country code + longitude (null if unmapped). */
+    fun resolveZoneId(countryCode: String?, longitudeDeg: Double): ZoneId? =
+        CountryZoneResolver.resolve(countryCode, longitudeDeg)
 
     /**
      * The full prayer-row list for one day: five obligatory prayers, sunrise
@@ -190,9 +205,15 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
         kind, key.location, after, key.zoneId, key.settings.prayerConfig,
     )
 
-    /** Tahajjud / Witr window for the night beginning on [key]'s date. */
-    suspend fun tahajjudWindow(key: DayKey) =
-        o.engine.prayer.tahajjudWindow(key.location, key.date, key.settings.prayerConfig)
+    /** Tahajjud / Witr window derived from today's and tomorrow's cached [DayModel]. */
+    suspend fun tahajjudWindow(key: DayKey): com.khushu.engine.prayer.TahajjudWindow? {
+        val today = o.dayModel(key).prayerTimes
+        val tomorrow = o.dayModel(key.copy(date = key.date.plusDays(1))).prayerTimes
+        val midnight = today.midnight ?: return null
+        val lastThird = today.lastThirdOfNight ?: return null
+        val fajrTomorrow = tomorrow.fajr.adjusted ?: return null
+        return com.khushu.engine.prayer.TahajjudWindow(midnight, lastThird, fajrTomorrow)
+    }
 
     /** Night divisions (thirds, midpoint) for [key]'s date. */
     suspend fun nightDivisions(key: DayKey) =
@@ -214,28 +235,44 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
         o.engine.prayer.month(key.location, yearMonth, key.settings.prayerConfig)
 
     suspend fun nextJumuah(key: DayKey, after: Instant): PrayerJumuah? =
-        o.engine.prayer.nextJumuah(key.location, after, key.zoneId)
+        o.engine.prayer.nextJumuah(key.location, after, key.zoneId, key.settings.prayerConfig)
 
-    /** Ishraq → Dhuhr-entry voluntary window. */
-    suspend fun duha(key: DayKey): ClosedRange<Instant>? =
-        o.engine.prayer.windows.duha(key.location, key.date, key.settings.prayerConfig)
+    /** Ishraq → Dhuhr-entry voluntary window from the cached [DayModel]. */
+    suspend fun duha(key: DayKey): ClosedRange<Instant>? {
+        val t = o.dayModel(key).prayerTimes
+        val start = t.ishraq ?: return null
+        val end = t.dhuhrEnters ?: return null
+        return start..end
+    }
 
+    /** Karahat windows computed over the cached zone/Ramadan-aware [DayModel]. */
     suspend fun forbidden(
         key: DayKey,
         lateAfternoonMarginMinutes: Int = 20,
-    ): PrayerForbiddenWindows =
-        o.engine.prayer.windows.forbidden(
-            key.location, key.date, lateAfternoonMarginMinutes, key.settings.prayerConfig,
-        )
+    ): PrayerForbiddenWindows {
+        val t = o.dayModel(key).prayerTimes
+        val w1 = if (t.fajr.adjusted != null && t.sunrise.adjusted != null && t.fajr.adjusted!! < t.sunrise.adjusted!!) {
+            t.fajr.adjusted!!..t.sunrise.adjusted!!
+        } else null
+        val w2 = if (t.dhuhrEnters != null && t.zawaalStart != null) t.zawaalStart!!..t.dhuhrEnters!! else null
+        val w3 = (t.sunset.adjusted ?: t.solarSunset)?.let { sunset ->
+            sunset.minusSeconds(lateAfternoonMarginMinutes * 60L)..sunset
+        }
+        return PrayerForbiddenWindows(w1, w2, w3)
+    }
 
-    /** Imsak/fast-start/fast-end composite for the fasting card. */
+    /** Imsak/fast-start/fast-end composite derived from the cached [DayModel]. */
     suspend fun fastingFacts(
         key: DayKey,
         imsakMinutesBeforeFajr: Int = 10,
-    ): PrayerFastingFacts =
-        o.engine.prayer.windows.fastingFacts(
-            key.location, key.date, imsakMinutesBeforeFajr, key.settings.prayerConfig,
+    ): PrayerFastingFacts {
+        val t = o.dayModel(key).prayerTimes
+        return PrayerFastingFacts(
+            imsak = imsak(key, imsakMinutesBeforeFajr),
+            fastStart = t.fajr.adjusted,
+            fastEnd = t.maghrib.adjusted,
         )
+    }
 
     suspend fun fastingFactsForMonth(
         key: DayKey,

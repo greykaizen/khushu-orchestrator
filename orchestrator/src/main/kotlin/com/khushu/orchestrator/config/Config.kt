@@ -15,6 +15,9 @@ typealias Convention = com.khushu.engine.prayer.Convention
 typealias HighLatitudeRule = com.khushu.engine.prayer.HighLatitudeRule
 typealias RoundingPolicy = com.khushu.engine.prayer.RoundingPolicy
 typealias Shafaq = com.khushu.engine.prayer.Shafaq
+typealias CalculationAlgorithm = com.khushu.engine.prayer.CalculationAlgorithm
+typealias AutoSettings = com.khushu.engine.prayer.AutoSettings
+typealias RegionalPrayerDefaults = com.khushu.engine.prayer.RegionalPrayerDefaults
 
 // ── calendar configuration ─────────────────────────────────────────────────
 typealias CalendarConfiguration = com.khushu.engine.calendar.CalendarConfiguration
