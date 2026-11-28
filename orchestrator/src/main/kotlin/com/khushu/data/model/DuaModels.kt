@@ -125,3 +125,32 @@ data class DuaArticle(
     /** Raw HTML body — the host's markup stack renders it (passthrough contract). */
     val contentHtml: String,
 )
+
+/** Taxonomy mapping from an article category slug to its Read domains. */
+data class CategoryDomainMapping(
+    val categorySlug: String,
+    val primaryDomain: String,
+    val secondaryDomains: List<String>,
+    val sortWeight: Int,
+)
+
+/** Weighted taxonomy tag binding on any reading entity. */
+data class TaggedReadingItem(
+    val itemType: String,
+    val itemId: String,
+    val score: Double,
+    val tag: String,
+)
+
+/** Unified FTS5 reading search result across articles, science, curated sets, and adhkar. */
+data class ReadingSearchHit(
+    val docId: Int,
+    val itemType: String,
+    val itemKey: String,
+    val title: String,
+    val subtitle: String,
+    val categorySlug: String,
+    val domain: String,
+    val excerpt: String,
+    val rank: Double,
+)

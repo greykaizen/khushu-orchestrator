@@ -47,6 +47,28 @@ class SqlDuaAdhanRecitationTest {
         }
     }
 
+    @Test fun taxonomyAndMpreaExtensionsWorkCleanly() = runTest {
+        assumeTrue(haveDua)
+        JdbcSqlStore(File(packsRoot, "content.db")).use { s ->
+            val src = SqlDuaSource(s, AssetResolver())
+            val allCats = src.allCategories()
+            assertTrue(allCats.size > 30, "expected canonical + extra collections, got ${allCats.size}")
+            val alMathurat = src.bySubcategory("al-mathurat")
+            assertEquals(26, alMathurat.size)
+            assertNotNull(src.dua(alMathurat.first().id))
+
+            val domains = src.categoryDomains()
+            assertTrue(domains.any { it.categorySlug == "hajj-and-umrah" })
+            assertTrue(domains.any { it.categorySlug == "tafsir-tadabbur" && it.primaryDomain == "quran" })
+
+            val hajjHits = src.searchReadings("meeqat")
+            assertTrue(hajjHits.any { it.categorySlug == "hajj-and-umrah" }, "FTS should match ingested Hajj guides")
+
+            val quranFiltered = src.searchReadings("creation", domainFilter = "quran")
+            assertTrue(quranFiltered.all { it.domain == "quran" })
+        }
+    }
+
     @Test fun adhanCatalog() = runTest {
         assumeTrue(have)
         JdbcSqlStore(File(packsRoot, "audio.db")).use { s ->

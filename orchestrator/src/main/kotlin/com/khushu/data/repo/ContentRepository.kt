@@ -39,6 +39,9 @@ import com.khushu.data.quran.SqlTranslationSource
 import com.khushu.data.sunnah.SunnahBookSource
 import com.khushu.data.model.AdhanEntry
 import com.khushu.data.model.AdhanReciter
+import com.khushu.data.model.CategoryDomainMapping
+import com.khushu.data.model.ReadingSearchHit
+import com.khushu.data.model.TaggedReadingItem
 import com.khushu.data.transport.CachingFetcher
 import com.khushu.data.transport.DownloadedItemView
 import com.khushu.data.transport.DownloadsSnapshot
@@ -868,6 +871,25 @@ class DuaApi internal constructor(
     /** The 30 subcategory groups (12 main-adhkar + 18 other-adhkar). */
     suspend fun categories(): List<DuaCategory> =
         sql()?.categories() ?: if (jsonAvailable) json.categories() else emptyList()
+
+    /** Canonical 30 collections plus curated MPREA collections (`Al-Ma'thurat`, `Essential Adhkar`, `Hisn al-Muslim`). */
+    suspend fun allCategories(): List<DuaCategory> =
+        sql()?.allCategories() ?: categories()
+
+    /** Category-to-Read-domain taxonomy mappings from the content pack (empty on pre-taxonomy packs). */
+    suspend fun categoryDomains(): List<CategoryDomainMapping> =
+        sql()?.categoryDomains() ?: emptyList()
+
+    /** Tag-ranked reading entities matching a domain hint (`quran` / `sunnah` / `dua`). */
+    suspend fun relatedByDomain(domain: String, limit: Int = 24): List<TaggedReadingItem> =
+        sql()?.relatedByDomain(domain, limit) ?: emptyList()
+
+    /** Unified FTS5 search over articles, science pages, curated verse sets, and adhkar collections. */
+    suspend fun searchReadings(
+        query: String,
+        domainFilter: String? = null,
+        limit: Int = 40,
+    ): List<ReadingSearchHit> = sql()?.searchReadings(query, domainFilter, limit) ?: emptyList()
 
     /** Duas of one subcategory slug (e.g. `morning-evening`). */
     suspend fun bySubcategory(subcategory: String): List<Dua> =

@@ -2,11 +2,14 @@ package com.khushu.orchestrator
 
 import com.khushu.data.model.AsmaName
 import com.khushu.data.model.AsmaPack
+import com.khushu.data.model.CategoryDomainMapping
 import com.khushu.data.model.Dua
 import com.khushu.data.model.DuaArticle
 import com.khushu.data.model.DuaArticleCategory
 import com.khushu.data.model.DuaArticleInfo
 import com.khushu.data.model.DuaCategory
+import com.khushu.data.model.ReadingSearchHit
+import com.khushu.data.model.TaggedReadingItem
 
 /**
  * Read-only delegation over data-api retrieval — the host's content surface.
@@ -31,10 +34,20 @@ class ContentNamespace internal constructor(private val o: KhushuOrchestrator) {
     suspend fun duas(): List<Dua> = o.data.dua.duas()
     suspend fun dua(id: Int): Dua? = o.data.dua.dua(id)
     suspend fun duaCategories(): List<DuaCategory> = o.data.dua.categories()
+    suspend fun allDuaCategories(): List<DuaCategory> = o.data.dua.allCategories()
     suspend fun duasBySubcategory(subcategory: String): List<Dua> =
         o.data.dua.bySubcategory(subcategory)
     suspend fun duaSearch(query: String, limit: Int = 40): List<Dua> =
         o.data.dua.search(query, limit)
+    suspend fun readingCategoryDomains(): List<CategoryDomainMapping> =
+        o.data.dua.categoryDomains()
+    suspend fun relatedReadingsByDomain(domain: String, limit: Int = 24): List<TaggedReadingItem> =
+        o.data.dua.relatedByDomain(domain, limit)
+    suspend fun searchReadings(
+        query: String,
+        domainFilter: String? = null,
+        limit: Int = 40,
+    ): List<ReadingSearchHit> = o.data.dua.searchReadings(query, domainFilter, limit)
 
     suspend fun duaArticleCategories(): List<DuaArticleCategory> = o.data.dua.articleCategories()
     suspend fun duaArticles(): List<DuaArticleInfo> = o.data.dua.articles()

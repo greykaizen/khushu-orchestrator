@@ -1,15 +1,19 @@
 package com.khushu.data.dua
 
 import com.khushu.data.markup.ContentBlockParser
+import com.khushu.data.model.CategoryDomainMapping
 import com.khushu.data.model.Dua
 import com.khushu.data.model.DuaArticle
 import com.khushu.data.model.DuaArticleCategory
 import com.khushu.data.model.DuaArticleInfo
 import com.khushu.data.model.DuaBlocks
 import com.khushu.data.model.DuaCategory
+import com.khushu.data.model.ReadingSearchHit
+import com.khushu.data.model.TaggedReadingItem
 import com.khushu.data.store.AssetResolver
 import com.khushu.data.store.Row
 import com.khushu.data.store.SqlStore
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * SQL-backed dua/dhikr over the `khushu-content` DB / `content` pack. Returns the same
@@ -21,6 +25,18 @@ import com.khushu.data.store.SqlStore
 class SqlDuaSource(private val content: SqlStore, private val assets: AssetResolver? = null) {
 
     @Volatile private var hasBlocksColumn: Boolean? = null
+    private val tableExistsCache = ConcurrentHashMap<String, Boolean>()
+
+    private suspend fun hasTable(name: String): Boolean = tableExistsCache[name] ?: run {
+        val exists = runCatching {
+            content.query(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+                listOf(name),
+            ).isNotEmpty()
+        }.getOrDefault(false)
+        tableExistsCache[name] = exists
+        exists
+    }
 
     /**
      * Pre-v2026.11 packs have no `blocks_json`; probe once and fall back to the
@@ -50,20 +66,58 @@ class SqlDuaSource(private val content: SqlStore, private val assets: AssetResol
 
     suspend fun dua(id: Int): Dua? {
         val withBlocks = hasBlocks()
-        return content.query(selectSql(withBlocks, "WHERE d.id=?"), listOf(id))
+        val canonical = content.query(selectSql(withBlocks, "WHERE d.id=?"), listOf(id))
             .firstOrNull()?.let { mapDua(it, withBlocks) }
+        if (canonical != null) return canonical
+        if (id >= 10_000 && hasTable("dua_extra_items")) {
+            return content.query(
+                "SELECT id, collection_slug, post_title, category, title, arabic, repetition, " +
+                    "translation, transliteration, virtue, explanation, reference, audio_url " +
+                    "FROM dua_extra_items WHERE id=? LIMIT 1",
+                listOf(id),
+            ).firstOrNull()?.let(::mapExtraDua)
+        }
+        return null
     }
 
     suspend fun categories(): List<DuaCategory> = content.query(
         "SELECT category, subcategory, post_title, dua_count FROM dua_posts ORDER BY category, post_id",
     ).map { r -> DuaCategory(r.stringAt(0) ?: "", r.stringAt(1) ?: "", r.stringAt(2) ?: "", r.intAt(3) ?: 0) }
 
+    /** Canonical 30 collections plus curated MPREA collections (`al-mathurat`, `essential-dhikr`, `hisn-*`). */
+    suspend fun allCategories(): List<DuaCategory> {
+        val base = categories()
+        if (!hasTable("dua_extra_collections")) return base
+        val extra = runCatching {
+            content.query(
+                "SELECT category, slug, title, item_count FROM dua_extra_collections ORDER BY category, slug",
+            ).map { r ->
+                DuaCategory(
+                    category = r.stringAt(0) ?: "other-adhkar",
+                    subcategory = r.stringAt(1) ?: "",
+                    postTitle = r.stringAt(2) ?: "",
+                    count = r.intAt(3) ?: 0,
+                )
+            }
+        }.getOrDefault(emptyList())
+        return base + extra
+    }
+
     suspend fun bySubcategory(subcategory: String): List<Dua> {
         val withBlocks = hasBlocks()
-        return content.query(
+        val canonical = content.query(
             selectSql(withBlocks, "WHERE d.subcategory=? ORDER BY d.id"),
             listOf(subcategory),
         ).map { mapDua(it, withBlocks) }
+        if (canonical.isNotEmpty() || !hasTable("dua_extra_items")) return canonical
+        return runCatching {
+            content.query(
+                "SELECT id, collection_slug, post_title, category, title, arabic, repetition, " +
+                    "translation, transliteration, virtue, explanation, reference, audio_url " +
+                    "FROM dua_extra_items WHERE collection_slug=? ORDER BY id",
+                listOf(subcategory),
+            ).map(::mapExtraDua)
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -150,6 +204,20 @@ class SqlDuaSource(private val content: SqlStore, private val assets: AssetResol
 
     /** One article by its `body_path`; body is RAW HTML passthrough. */
     suspend fun article(filePath: String): DuaArticle? {
+        if (filePath.startsWith("mprea/") && hasTable("reading_extra_articles")) {
+            return content.query(
+                "SELECT id,title,slug,NULL,content_html FROM reading_extra_articles WHERE body_path=? LIMIT 1",
+                listOf(filePath),
+            ).firstOrNull()?.let { r ->
+                DuaArticle(
+                    id = r.longAt(0)?.toInt() ?: 0,
+                    title = r.stringAt(1).orEmpty(),
+                    slug = r.stringAt(2).orEmpty(),
+                    link = null,
+                    contentHtml = r.stringAt(4).orEmpty(),
+                )
+            }
+        }
         if (!filePath.startsWith("articles/") && !filePath.startsWith("related-articles/")) return null
         return content.query(
             "SELECT id,title,slug,link,content_html FROM article_items " +
@@ -164,6 +232,91 @@ class SqlDuaSource(private val content: SqlStore, private val assets: AssetResol
                 contentHtml = r.stringAt(4).orEmpty(),
             )
         }
+    }
+
+    /** Dynamic category -> domain mappings stored in `category_domains` (safe fallback on older packs). */
+    suspend fun categoryDomains(): List<CategoryDomainMapping> {
+        if (!hasTable("category_domains")) return emptyList()
+        return runCatching {
+            content.query(
+                "SELECT category_slug, primary_domain, secondary_domains, sort_weight " +
+                    "FROM category_domains ORDER BY sort_weight, category_slug",
+            ).map { r ->
+                CategoryDomainMapping(
+                    categorySlug = r.stringAt(0).orEmpty(),
+                    primaryDomain = r.stringAt(1).orEmpty(),
+                    secondaryDomains = r.stringAt(2)
+                        .orEmpty()
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() },
+                    sortWeight = r.intAt(3) ?: 100,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Ranked reading entities sharing taxonomy tags with [domain]. */
+    suspend fun relatedByDomain(domain: String, limit: Int = 24): List<TaggedReadingItem> {
+        if (!hasTable("item_tags") || !hasTable("content_tags")) return emptyList()
+        return runCatching {
+            content.query(
+                "SELECT t.item_type, t.item_id, MAX(t.weight) AS score, t.tag " +
+                    "FROM item_tags t JOIN content_tags c ON c.tag = t.tag " +
+                    "WHERE c.domain_hint=? " +
+                    "GROUP BY t.item_type, t.item_id " +
+                    "ORDER BY score DESC, t.item_id LIMIT ?",
+                listOf(domain, limit),
+            ).map { r ->
+                TaggedReadingItem(
+                    itemType = r.stringAt(0).orEmpty(),
+                    itemId = r.stringAt(1).orEmpty(),
+                    score = r.stringAt(2)?.toDoubleOrNull() ?: r.intAt(2)?.toDouble() ?: 0.5,
+                    tag = r.stringAt(3).orEmpty(),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Full-text FTS5 search across stripped articles, science pages, curated verse sets, and adhkar. */
+    suspend fun searchReadings(
+        query: String,
+        domainFilter: String? = null,
+        limit: Int = 40,
+    ): List<ReadingSearchHit> {
+        val match = ftsQuery(query) ?: return emptyList()
+        if (!hasTable("reading_fts") || !hasTable("reading_search_docs")) return emptyList()
+        return runCatching {
+            val sql = buildString {
+                append(
+                    "SELECT d.doc_id, d.item_type, d.item_key, d.title, d.subtitle, " +
+                        "d.category_slug, d.domain, d.excerpt, bm25(reading_fts, 4.0, 2.0, 1.0) AS score " +
+                        "FROM reading_fts f " +
+                        "JOIN reading_search_docs d ON d.doc_id = f.rowid " +
+                        "WHERE reading_fts MATCH ?",
+                )
+                if (!domainFilter.isNullOrBlank()) append(" AND d.domain = ?")
+                append(" ORDER BY score, d.doc_id LIMIT ?")
+            }
+            val args: List<Any?> = if (!domainFilter.isNullOrBlank()) {
+                listOf(match, domainFilter, limit)
+            } else {
+                listOf(match, limit)
+            }
+            content.query(sql, args).map { r ->
+                ReadingSearchHit(
+                    docId = r.intAt(0) ?: 0,
+                    itemType = r.stringAt(1).orEmpty(),
+                    itemKey = r.stringAt(2).orEmpty(),
+                    title = r.stringAt(3).orEmpty(),
+                    subtitle = r.stringAt(4).orEmpty(),
+                    categorySlug = r.stringAt(5).orEmpty(),
+                    domain = r.stringAt(6).orEmpty(),
+                    excerpt = r.stringAt(7).orEmpty(),
+                    rank = r.stringAt(8)?.toDoubleOrNull() ?: 0.0,
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** Subcategory slugs present, with dua counts (for a picker). */
@@ -183,5 +336,23 @@ class SqlDuaSource(private val content: SqlStore, private val assets: AssetResol
         } else {
             DuaBlocks()
         },
+    )
+
+    private fun mapExtraDua(r: Row): Dua = Dua(
+        id = r.intAt(0) ?: 0,
+        postId = -(r.intAt(0) ?: 0),
+        postTitle = r.stringAt(2) ?: "",
+        category = r.stringAt(3) ?: "other-adhkar",
+        subcategory = r.stringAt(1) ?: "",
+        title = r.stringAt(4) ?: "",
+        arabic = r.stringAt(5) ?: "",
+        repetition = r.stringAt(6) ?: "",
+        translation = r.stringAt(7) ?: "",
+        transliteration = r.stringAt(8) ?: "",
+        virtue = r.stringAt(9) ?: "",
+        explanation = r.stringAt(10) ?: "",
+        audioUrl = r.stringAt(12)?.takeIf { it.isNotBlank() },
+        reference = r.stringAt(11)?.takeIf { it.isNotBlank() },
+        blocks = DuaBlocks(),
     )
 }
