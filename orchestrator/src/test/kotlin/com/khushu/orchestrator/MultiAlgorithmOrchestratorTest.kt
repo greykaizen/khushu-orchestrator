@@ -88,4 +88,38 @@ class MultiAlgorithmOrchestratorTest {
         assertTrue(plan.items.any { it.stableId == "prayer:$date:zawaal" })
         assertTrue(plan.items.any { it.stableId == "prayer:$date:sunset" })
     }
+
+    @Test
+    fun upcomingRespectsRamadanAndSunWindowsConvergeSourcesWithOffsets() = runTest {
+        val o = KhushuOrchestrator(fetcher = null)
+        val makkah = Location.of(21.4225, 39.8262, 277.0)
+        val riyadh = ZoneId.of("Asia/Riyadh")
+        val ramadanDate = LocalDate.of(2026, 3, 10)
+        val cfg = PrayerConfiguration(
+            algorithm = CalculationAlgorithm.MUSLIM_PRO,
+            convention = Convention.UMM_AL_QURA,
+            ramadanIshaDelay = true,
+            offsets = com.khushu.engine.prayer.PrayerOffsets(
+                sunrise = 2, zawaal = -2, preSunset = 3, duha = 4, tahajjud = -5,
+            ),
+        )
+        val key = DayKey(makkah, ramadanDate, riyadh, DaySettings(prayerConfig = cfg))
+        val overview = o.prayer.dayOverview(key, ramadanDate.atTime(12, 0).atZone(riyadh).toInstant())
+        val upcoming = o.prayer.upcoming(key, ramadanDate.atTime(12, 0).atZone(riyadh).toInstant(), 5)
+        val ishaOverview = overview.times.isha.adjusted!!
+        val ishaUpcoming = upcoming.first { it.kind == com.khushu.engine.prayer.PrayerStatus.Prayer.ISHA }.instant
+        assertEquals(ishaOverview.epochSecond, ishaUpcoming.epochSecond)
+
+        val engineSun = o.prayer.sunWindows(key, useAstronomicalEphemeris = false)
+        val ephemerisSun = o.prayer.sunWindows(key, useAstronomicalEphemeris = true)
+        assertNotNull(engineSun.sunriseForbidden)
+        assertNotNull(engineSun.zawaalForbidden)
+        assertNotNull(engineSun.preSunsetForbidden)
+        assertNotNull(ephemerisSun.sunriseForbidden)
+        assertNotNull(ephemerisSun.zawaalForbidden)
+        assertNotNull(ephemerisSun.preSunsetForbidden)
+        assertTrue(engineSun.sunriseForbidden!!.durationMinutes > 10)
+        assertEquals(5, engineSun.zawaalForbidden!!.durationMinutes)
+        assertTrue(ephemerisSun.preSunsetForbidden!!.durationMinutes > 10)
+    }
 }

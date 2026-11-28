@@ -105,16 +105,16 @@ internal object NotificationPlanner {
             )
         }
 
-        // Additional astronomical timing rows (Zawaal solar noon & Sunset) share the exact same
-        // pre-reminder + at-time scheduling pipeline as occasions when opted in.
+        // Additional astronomical/forbidden start triggers (Zawaal peak start & Pre-sunset start)
+        // share the same pre-reminder + at-time scheduling pipeline when opted in.
         rules["zawaal"]?.takeIf { it.enabled }?.let { zawaalRule ->
-            val peak = runCatching {
-                o.astronomy.sun.phases(request.location, date, zone).solarNoon
-            }.getOrNull() ?: model.prayerTimes.dhuhr.raw
-            if (peak != null) {
+            val zawaalTrigger = model.prayerTimes.zawaalStart
+                ?: runCatching { o.astronomy.sun.phases(request.location, date, zone).solarNoon }.getOrNull()
+                ?: model.prayerTimes.dhuhr.raw
+            if (zawaalTrigger != null) {
                 schedulePrayerSlotNotification(
                     prayerId = "zawaal",
-                    anchor = peak,
+                    anchor = zawaalTrigger,
                     isFard = false,
                     rule = zawaalRule,
                     date = date,
@@ -125,13 +125,15 @@ internal object NotificationPlanner {
             }
         }
         rules["sunset"]?.takeIf { it.enabled }?.let { sunsetRule ->
-            val sunsetAnchor = model.prayerTimes.sunset.adjusted
+            val sunsetEnd = model.prayerTimes.sunset.adjusted
                 ?: model.prayerTimes.solarSunset
                 ?: runCatching { o.astronomy.sun.phases(request.location, date, zone).sunset }.getOrNull()
-            if (sunsetAnchor != null) {
+            val preSunsetAnchor = model.prayerTimes.preSunsetStart
+                ?: sunsetEnd?.minusSeconds(20 * 60L)
+            if (preSunsetAnchor != null) {
                 schedulePrayerSlotNotification(
                     prayerId = "sunset",
-                    anchor = sunsetAnchor,
+                    anchor = preSunsetAnchor,
                     isFard = false,
                     rule = sunsetRule,
                     date = date,

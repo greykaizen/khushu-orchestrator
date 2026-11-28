@@ -180,69 +180,128 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
 
     /**
      * Current-first "rotation" around [from]: the in-progress prayer plus the
-     * next [count] - 1 entries, spanning midnight. NOTE: rotation entries are
-     * the six-value enum; use [occasions] when optional rows are needed.
+     * next [count] - 1 entries, spanning midnight and honoring [DayKey.zoneId]
+     * + Ramadan rules via cached [DayModel]s.
      */
-    suspend fun upcoming(key: DayKey, from: Instant, count: Int = 5): List<PrayerEntry> =
-        o.engine.prayer.upcoming(key.location, from, key.zoneId, count, key.settings.prayerConfig)
+    suspend fun upcoming(key: DayKey, from: Instant, count: Int = 5): List<PrayerEntry> {
+        require(count > 0) { "count must be > 0" }
+        return navigationSequence(key, from, before = 0, after = count - 1)
+    }
 
-    /** Previous/current/next slice around [now]; same enum limitation as [upcoming]. */
+    /** Previous/current/next slice around [now] served through cached [DayModel]s. */
     suspend fun navigationSequence(
         key: DayKey,
         now: Instant,
         before: Int = 0,
         after: Int = 1,
-    ): List<PrayerEntry> = o.engine.prayer.navigationSequence(
-        key.location, now, key.zoneId, before, after, key.settings.prayerConfig,
-    )
+    ): List<PrayerEntry> {
+        require(before >= 0 && after >= 0) { "before/after must both be >= 0" }
+        val civilToday = ZonedDateTime.ofInstant(now, key.zoneId).toLocalDate()
+        suspend fun dayEntries(date: LocalDate): List<PrayerEntry> {
+            val t = o.dayModel(if (date == key.date) key else key.copy(date = date)).prayerTimes
+            return buildList {
+                t.fajr.adjusted?.let { add(PrayerEntry(PrayerStatus.Prayer.FAJR, it)) }
+                t.sunrise.adjusted?.let { add(PrayerEntry(PrayerStatus.Prayer.SUNRISE, it)) }
+                t.dhuhrEnters?.let { add(PrayerEntry(PrayerStatus.Prayer.DHUHR, it)) }
+                t.asr.adjusted?.let { add(PrayerEntry(PrayerStatus.Prayer.ASR, it)) }
+                t.maghrib.adjusted?.let { add(PrayerEntry(PrayerStatus.Prayer.MAGHRIB, it)) }
+                t.isha.adjusted?.let { add(PrayerEntry(PrayerStatus.Prayer.ISHA, it)) }
+            }.sortedBy { it.instant }
+        }
+        val wanted = before + after + 1
+        var radius = 1
+        var all = emptyList<PrayerEntry>()
+        var currentIdx = -1
+        while (radius <= 15) {
+            all = (-radius..radius).flatMap { off -> dayEntries(civilToday.plusDays(off.toLong())) }
+                .sortedBy { it.instant }
+            if (all.isEmpty()) return emptyList()
+            currentIdx = all.indexOfLast { it.instant <= now }.coerceAtLeast(0)
+            val satisfied = (currentIdx >= before || currentIdx == 0) &&
+                (all.size - 1 - currentIdx >= after || currentIdx == all.size - 1)
+            if (all.size >= wanted && satisfied) break
+            radius++
+        }
+        val startIdx = (currentIdx - before).coerceAtLeast(0)
+        val endIdx = (currentIdx + after).coerceAtMost(all.size - 1)
+        return if (startIdx <= endIdx) all.subList(startIdx, endIdx + 1) else emptyList()
+    }
 
-    /** Next occurrence of one obligatory kind strictly after [after]. */
+    /** Next occurrence of one obligatory kind strictly after [after], zone- & Ramadan-aware. */
     suspend fun nextOccurrenceOf(
         key: DayKey,
         kind: PrayerStatus.Prayer,
         after: Instant,
-    ): PrayerEntry? = o.engine.prayer.nextOccurrenceOf(
-        kind, key.location, after, key.zoneId, key.settings.prayerConfig,
-    )
+    ): PrayerEntry? = navigationSequence(key, after, before = 0, after = 35)
+        .firstOrNull { it.kind == kind }
 
     /** Tahajjud / Witr window derived from today's and tomorrow's cached [DayModel]. */
     suspend fun tahajjudWindow(key: DayKey): com.khushu.engine.prayer.TahajjudWindow? {
         val today = o.dayModel(key).prayerTimes
         val tomorrow = o.dayModel(key.copy(date = key.date.plusDays(1))).prayerTimes
         val midnight = today.midnight ?: return null
-        val lastThird = today.lastThirdOfNight ?: return null
+        val baseLastThird = today.lastThirdOfNight ?: return null
         val fajrTomorrow = tomorrow.fajr.adjusted ?: return null
-        return com.khushu.engine.prayer.TahajjudWindow(midnight, lastThird, fajrTomorrow)
+        val adjustedLastThird = baseLastThird.plusSeconds(key.settings.prayerConfig.offsets.tahajjud * 60L)
+        return com.khushu.engine.prayer.TahajjudWindow(midnight, adjustedLastThird, fajrTomorrow)
     }
 
-    /** Night divisions (thirds, midpoint) for [key]'s date. */
-    suspend fun nightDivisions(key: DayKey) =
-        o.engine.prayer.nightDivisions(key.location, key.date, key.settings.prayerConfig)
+    /** Night divisions (thirds, midpoint) derived from cached [DayModel]s (`zoneId` + Ramadan aware). */
+    suspend fun nightDivisions(
+        key: DayKey,
+        method: com.khushu.engine.prayer.Prayer.NightDivisionMethod =
+            com.khushu.engine.prayer.Prayer.NightDivisionMethod.MAGHRIB_TO_FAJR,
+    ): com.khushu.engine.prayer.Prayer.NightDivisions? {
+        val today = o.dayModel(key).prayerTimes
+        val tomorrow = o.dayModel(key.copy(date = key.date.plusDays(1))).prayerTimes
+        val start = when (method) {
+            com.khushu.engine.prayer.Prayer.NightDivisionMethod.MAGHRIB_TO_FAJR -> today.maghrib.adjusted
+            com.khushu.engine.prayer.Prayer.NightDivisionMethod.SUNSET_TO_FAJR -> today.sunset.adjusted
+        } ?: return null
+        val end = tomorrow.fajr.adjusted ?: return null
+        val startMs = start.toEpochMilli()
+        val durMs = end.toEpochMilli() - startMs
+        if (durMs <= 0) return null
+        val tahajjudBase = Instant.ofEpochMilli(startMs + 2 * durMs / 3)
+        val tahajjudAdj = tahajjudBase.plusSeconds(key.settings.prayerConfig.offsets.tahajjud * 60L)
+        return com.khushu.engine.prayer.Prayer.NightDivisions(
+            nightStarts = start,
+            firstThirdBegins = Instant.ofEpochMilli(startMs + durMs / 3),
+            midpoint = Instant.ofEpochMilli(startMs + durMs / 2),
+            lastThirdBegins = tahajjudAdj,
+            nightEnds = end,
+        )
+    }
 
-    /** Times for an inclusive date range — month/table hosts use this. */
+    /** Times for an inclusive date range — cached per day with `key.zoneId` + Ramadan state. */
     suspend fun timesForRange(
         key: DayKey,
         start: LocalDate,
         endInclusive: LocalDate,
-    ): List<com.khushu.engine.prayer.PrayerTimesResult> =
-        o.engine.prayer.timesForRange(key.location, start, endInclusive, key.settings.prayerConfig)
+    ): List<com.khushu.engine.prayer.PrayerTimesResult> = buildList {
+        var d = start
+        while (!d.isAfter(endInclusive)) {
+            add(o.dayModel(if (d == key.date) key else key.copy(date = d)).prayerTimes)
+            d = d.plusDays(1)
+        }
+    }
 
-    /** Whole civil month of times. */
+    /** Whole civil month of times with `key.zoneId` + Ramadan awareness. */
     suspend fun month(
         key: DayKey,
         yearMonth: YearMonth,
     ): List<com.khushu.engine.prayer.PrayerTimesResult> =
-        o.engine.prayer.month(key.location, yearMonth, key.settings.prayerConfig)
+        timesForRange(key, yearMonth.atDay(1), yearMonth.atEndOfMonth())
 
     suspend fun nextJumuah(key: DayKey, after: Instant): PrayerJumuah? =
         o.engine.prayer.nextJumuah(key.location, after, key.zoneId, key.settings.prayerConfig)
 
-    /** Ishraq → Dhuhr-entry voluntary window from the cached [DayModel]. */
+    /** Ishraq → Dhuhr-entry voluntary window from the cached [DayModel], honoring `offsets.duha`. */
     suspend fun duha(key: DayKey): ClosedRange<Instant>? {
         val t = o.dayModel(key).prayerTimes
-        val start = t.ishraq ?: return null
+        val start = t.ishraq?.plusSeconds(key.settings.prayerConfig.offsets.duha * 60L) ?: return null
         val end = t.dhuhrEnters ?: return null
-        return start..end
+        return if (start <= end) start..end else null
     }
 
     /** Karahat windows computed over the cached zone/Ramadan-aware [DayModel]. */
@@ -251,14 +310,101 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
         lateAfternoonMarginMinutes: Int = 20,
     ): PrayerForbiddenWindows {
         val t = o.dayModel(key).prayerTimes
+        val offsets = key.settings.prayerConfig.offsets
         val w1 = if (t.fajr.adjusted != null && t.sunrise.adjusted != null && t.fajr.adjusted!! < t.sunrise.adjusted!!) {
             t.fajr.adjusted!!..t.sunrise.adjusted!!
         } else null
-        val w2 = if (t.dhuhrEnters != null && t.zawaalStart != null) t.zawaalStart!!..t.dhuhrEnters!! else null
+        val srStart = t.sunrise.adjusted ?: t.sunrise.raw
+        val srEnd = t.ishraq?.plusSeconds(offsets.sunrise * 60L)
+        val wRise = if (srStart != null && srEnd != null && srStart < srEnd) srStart..srEnd else null
+        val zEnd = t.zawaalEnd ?: t.dhuhrEnters
+        val w2 = if (zEnd != null && t.zawaalStart != null && t.zawaalStart!! < zEnd) {
+            t.zawaalStart!!..zEnd
+        } else null
         val w3 = (t.sunset.adjusted ?: t.solarSunset)?.let { sunset ->
-            sunset.minusSeconds(lateAfternoonMarginMinutes * 60L)..sunset
+            val start = t.preSunsetStart ?: sunset.minusSeconds(lateAfternoonMarginMinutes * 60L)
+            if (start < sunset) start..sunset else null
         }
-        return PrayerForbiddenWindows(w1, w2, w3)
+        return PrayerForbiddenWindows(w1, w2, w3, wRise)
+    }
+
+    /** Resolved astronomical/forbidden start→end windows and voluntary starts for UI display. */
+    suspend fun sunWindows(
+        key: DayKey,
+        useAstronomicalEphemeris: Boolean,
+        lateAfternoonMarginMinutes: Int = 20,
+    ): PrayerSunWindows {
+        val t = o.dayModel(key).prayerTimes
+        val offsets = key.settings.prayerConfig.offsets
+        fun Instant?.shift(min: Int): Instant? = this?.plusSeconds(min * 60L)
+
+        val phases = if (useAstronomicalEphemeris) {
+            o.astronomy.sun.phases(key.location, key.date, key.zoneId)
+        } else null
+
+        val sunriseBase = if (useAstronomicalEphemeris) {
+            phases?.sunrise.shift(offsets.sunrise) ?: t.sunrise.adjusted ?: t.sunrise.raw
+        } else {
+            t.sunrise.adjusted ?: t.sunrise.raw
+        }
+        val ishraqBaseRaw = if (useAstronomicalEphemeris) {
+            o.engine.astronomy.sun.altitudeCrossing(key.location, key.date, key.zoneId, 4.5, rising = true)
+                ?: t.ishraq
+        } else {
+            t.ishraq
+        }
+        val sunriseEnd = ishraqBaseRaw.shift(offsets.sunrise)
+        val sunriseWindow = if (sunriseBase != null && sunriseEnd != null && sunriseBase < sunriseEnd) {
+            SunWindow(sunriseBase, sunriseEnd)
+        } else null
+
+        val solarNoon = if (useAstronomicalEphemeris) {
+            phases?.solarNoon.shift(offsets.zawaal)
+        } else {
+            t.zawaalEnd ?: t.dhuhr.raw.shift(offsets.zawaal)
+        }
+        val zawaalStart = if (useAstronomicalEphemeris) {
+            phases?.solarNoon?.minusSeconds(5 * 60L).shift(offsets.zawaal) ?: t.zawaalStart
+        } else {
+            t.zawaalStart
+        }
+        val zawaalEnd = solarNoon ?: t.dhuhrEnters
+        val zawaalWindow = if (zawaalStart != null && zawaalEnd != null && zawaalStart < zawaalEnd) {
+            SunWindow(zawaalStart, zawaalEnd)
+        } else null
+
+        val sunset = if (useAstronomicalEphemeris) {
+            phases?.sunset.shift(offsets.sunset) ?: t.sunset.adjusted ?: t.solarSunset
+        } else {
+            t.sunset.adjusted ?: t.solarSunset
+        }
+        val preSunsetRaw = if (useAstronomicalEphemeris) {
+            o.engine.astronomy.sun.altitudeCrossing(key.location, key.date, key.zoneId, 4.5, rising = false)
+                .shift(offsets.preSunset)
+                ?: sunset?.minusSeconds(lateAfternoonMarginMinutes * 60L).shift(offsets.preSunset)
+        } else {
+            t.preSunsetStart
+                ?: sunset?.minusSeconds(lateAfternoonMarginMinutes * 60L).shift(offsets.preSunset)
+        }
+        val preSunsetWindow = if (preSunsetRaw != null && sunset != null && preSunsetRaw < sunset) {
+            SunWindow(preSunsetRaw, sunset)
+        } else null
+
+        val duhaStart = ishraqBaseRaw.shift(offsets.duha)
+        val tahajjudStart = t.lastThirdOfNight.shift(offsets.tahajjud)
+
+        return PrayerSunWindows(
+            sunrise = sunriseBase,
+            ishraq = sunriseEnd,
+            sunriseForbidden = sunriseWindow,
+            solarNoon = solarNoon,
+            zawaalForbidden = zawaalWindow,
+            preSunsetStart = preSunsetRaw,
+            sunset = sunset,
+            preSunsetForbidden = preSunsetWindow,
+            duhaStart = duhaStart,
+            tahajjudStart = tahajjudStart,
+        )
     }
 
     /** Imsak/fast-start/fast-end composite derived from the cached [DayModel]. */
@@ -278,10 +424,17 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
         key: DayKey,
         yearMonth: YearMonth,
         imsakMinutesBeforeFajr: Int = 10,
-    ): List<PrayerFastingFacts> =
-        o.engine.prayer.windows.fastingFactsForMonth(
-            key.location, yearMonth, imsakMinutesBeforeFajr, key.settings.prayerConfig,
-        )
+    ): List<PrayerFastingFacts> {
+        val days = month(key, yearMonth)
+        return days.map { t ->
+            val fajr = t.fajr.adjusted ?: t.fajr.raw
+            PrayerFastingFacts(
+                imsak = fajr?.minusSeconds(imsakMinutesBeforeFajr * 60L),
+                fastStart = t.fajr.adjusted,
+                fastEnd = t.maghrib.adjusted,
+            )
+        }
+    }
 
     suspend fun travelFacts(
         key: DayKey,
@@ -331,7 +484,7 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
                 if (date == key.date) key else key.copy(date = date),
             ).prayerTimes
             for (kind in PrayerOrder) {
-                val timing = times[kind] ?: continue
+                val timing = times[kind]
                 val anchor = (if (useAdjusted) (timing.adjusted ?: timing.raw) else timing.raw)
                     ?: continue
                 val trigger = anchor.minus(lead)
@@ -465,6 +618,29 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
         }
     }
 }
+
+/** A start→end window for sun/forbidden time boundaries with exact duration in minutes. */
+data class SunWindow(
+    val start: Instant,
+    val end: Instant,
+) {
+    val durationMinutes: Int
+        get() = Duration.between(start, end).toMinutes().toInt().coerceAtLeast(0)
+}
+
+/** Resolved astronomical & forbidden windows (honoring active calculation engine/ephemeris + offsets). */
+data class PrayerSunWindows(
+    val sunrise: Instant?,
+    val ishraq: Instant?,
+    val sunriseForbidden: SunWindow?,
+    val solarNoon: Instant?,
+    val zawaalForbidden: SunWindow?,
+    val preSunsetStart: Instant?,
+    val sunset: Instant?,
+    val preSunsetForbidden: SunWindow?,
+    val duhaStart: Instant?,
+    val tahajjudStart: Instant?,
+)
 
 /** Home-screen snapshot: the day's prayer times + current status + next boundary. */
 data class PrayerDayOverview(
