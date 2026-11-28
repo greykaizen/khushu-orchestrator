@@ -1,11 +1,13 @@
 package com.khushu.data.store
 
+import com.khushu.data.model.AsmaGlyph
 import com.khushu.data.model.AsmaName
 import com.khushu.data.model.AsmaPack
 import com.khushu.data.model.WbwLangPack
 import com.khushu.data.model.WbwWord
 import com.khushu.data.repo.IslamicEventEntry
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -41,39 +43,83 @@ class AssetResolver(
  */
 class SqlAsmaSource(private val content: SqlStore, private val assets: AssetResolver? = null) {
 
+    private data class MpreaMeta(
+        val translitDiacritic: String?,
+        val alternateMeanings: List<String>,
+        val glyph: AsmaGlyph?,
+    )
+
     suspend fun pack(lang: String): AsmaPack? {
         val meta = content.query(
-            "SELECT lang_code, title, description, hadith, recitation_benefits, total FROM names_packs WHERE lang_code=?",
+            "SELECT lang_code, title, description, hadith, recitation_benefits, total, arabic_title FROM names_packs WHERE lang_code=?",
             listOf(lang),
         ).firstOrNull() ?: return null
+        val mpreaByNumber = loadMpreaMeta(number = null)
+        val includeEnglishAlts = lang.lowercase().startsWith("en")
         val names = content.query(
             "SELECT number, name, transliteration, translation, meaning, audio_asset_id FROM names_names WHERE lang_code=? ORDER BY number",
             listOf(lang),
-        ).map { r ->
-            val audioId = r.stringAt(5)
-            AsmaName(
-                number = r.intAt(0) ?: 0, name = r.stringAt(1) ?: "", transliteration = r.stringAt(2) ?: "",
-                translation = r.stringAt(3) ?: "", meaning = r.stringAt(4) ?: "",
-                audio = if (assets != null && audioId != null) assets.url("names-audio", audioId) else audioId,
-            )
-        }
+        ).map { r -> mapNameRow(r, mpreaByNumber[r.intAt(0) ?: 0], includeEnglishAlts) }
         return AsmaPack(
             langCode = meta.stringAt(0) ?: lang, title = meta.stringAt(1) ?: "", description = meta.stringAt(2),
             hadith = meta.stringAt(3), recitationBenefits = meta.stringAt(4),
             total = meta.intAt(5) ?: names.size, names = names,
+            arabicTitle = meta.stringAt(6)?.takeIf { it.isNotBlank() },
         )
     }
 
-    suspend fun name(lang: String, number: Int): AsmaName? =
-        content.query(
+    suspend fun name(lang: String, number: Int): AsmaName? {
+        val row = content.query(
             "SELECT number, name, transliteration, translation, meaning, audio_asset_id FROM names_names WHERE lang_code=? AND number=?",
             listOf(lang, number),
-        ).firstOrNull()?.let { r ->
-            val audioId = r.stringAt(5)
-            AsmaName(r.intAt(0) ?: number, r.stringAt(1) ?: "", r.stringAt(2) ?: "",
-                r.stringAt(3) ?: "", r.stringAt(4) ?: "",
-                audio = if (assets != null && audioId != null) assets.url("names-audio", audioId) else audioId)
+        ).firstOrNull() ?: return null
+        val mprea = loadMpreaMeta(number)[number]
+        return mapNameRow(row, mprea, lang.lowercase().startsWith("en"))
+    }
+
+    private fun mapNameRow(row: Row, mprea: MpreaMeta?, includeEnglishAlts: Boolean): AsmaName {
+        val num = row.intAt(0) ?: 0
+        val audioId = row.stringAt(5)
+        return AsmaName(
+            number = num,
+            name = row.stringAt(1) ?: "",
+            transliteration = row.stringAt(2) ?: "",
+            translation = row.stringAt(3) ?: "",
+            meaning = row.stringAt(4) ?: "",
+            audio = if (assets != null && audioId != null) assets.url("names-audio", audioId) else audioId,
+            transliterationDiacritic = mprea?.translitDiacritic,
+            alternateMeanings = if (includeEnglishAlts) mprea?.alternateMeanings.orEmpty() else emptyList(),
+            glyph = mprea?.glyph,
+        )
+    }
+
+    private suspend fun loadMpreaMeta(number: Int?): Map<Int, MpreaMeta> = runCatching {
+        val sql = if (number == null) {
+            "SELECT number, translit_diacritic, alt_meanings_en, glyph_vw, glyph_vh, glyph_paths_json FROM names_mprea_meta"
+        } else {
+            "SELECT number, translit_diacritic, alt_meanings_en, glyph_vw, glyph_vh, glyph_paths_json FROM names_mprea_meta WHERE number=?"
         }
+        val params = if (number == null) emptyList() else listOf(number)
+        content.query(sql, params).associate { r ->
+            val n = r.intAt(0) ?: 0
+            val vw = r.doubleAt(3)?.toFloat() ?: 0f
+            val vh = r.doubleAt(4)?.toFloat() ?: 0f
+            val paths = parseJsonStringList(r.stringAt(5))
+            val glyph = if (vw > 0f && vh > 0f && paths.isNotEmpty()) AsmaGlyph(vw, vh, paths) else null
+            n to MpreaMeta(
+                translitDiacritic = r.stringAt(1)?.takeIf { it.isNotBlank() },
+                alternateMeanings = parseJsonStringList(r.stringAt(2)),
+                glyph = glyph,
+            )
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun parseJsonStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            Json.parseToJsonElement(raw).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
+    }
 }
 
 /** SQL-backed Islamic calendar events over `calendar_events`. */

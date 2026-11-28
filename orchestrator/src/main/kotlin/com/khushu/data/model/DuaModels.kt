@@ -73,6 +73,15 @@ data class DuaCategory(
 )
 
 /**
+ * Vector calligraphy glyph geometry for one Name of Allah (`names_mprea_meta`).
+ */
+data class AsmaGlyph(
+    val viewportWidth: Float,
+    val viewportHeight: Float,
+    val pathData: List<String>,
+)
+
+/**
  * One of the 99 Names of Allah (`assets/asma_ul_husna/asma_data_{lang}.json`).
  */
 data class AsmaName(
@@ -83,6 +92,12 @@ data class AsmaName(
     val meaning: String,
     /** Remote recitation URL for this name. */
     val audio: String?,
+    /** Scholarly diacritized transliteration (e.g. "Ar-Raḥmān"), when present. */
+    val transliterationDiacritic: String? = null,
+    /** Distinct alternate English glosses beyond [translation]. */
+    val alternateMeanings: List<String> = emptyList(),
+    /** Arabic calligraphy vector paths for this name, when present in `content.db`. */
+    val glyph: AsmaGlyph? = null,
 )
 
 /** Language pack of the 99 Names. */
@@ -94,6 +109,7 @@ data class AsmaPack(
     val recitationBenefits: String?,
     val total: Int,
     val names: List<AsmaName>,
+    val arabicTitle: String? = null,
 )
 
 /** Index entry for a dua/dhikr reading article (HTML content). */

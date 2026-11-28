@@ -42,12 +42,17 @@ class PackApiTest {
     }
 
     @Test fun manifestParsesRealPacksJson() {
-        assertEquals("v2026.11", manifest.version)
+        val versionRegex = Regex("""^v\d{4}\.\d{2}$""")
+        assertTrue(versionRegex.matches(manifest.version), "unexpected version ${manifest.version}")
+        assertEquals("v2026.12", manifest.version)
         assertEquals(104, manifest.all().size)
-        assertNotNull(manifest.byId("content"))
-        assertEquals("v2026.11", manifest.byId("content")!!.version)
-        assertEquals("v2026.11", manifest.byId("hadith-bukhari")!!.version)
-        assertTrue(manifest.all().all { it.version == "v2026.11" })
+        val content = assertNotNull(manifest.byId("content"))
+        assertEquals("v2026.12", content.version)
+        val bukhari = assertNotNull(manifest.byId("hadith-bukhari"))
+        assertEquals("v2026.11", bukhari.version)
+        assertTrue(manifest.all().all { versionRegex.matches(it.version) })
+        assertTrue(manifest.url(content).contains("packs-content-v2026.12/content.db"))
+        assertTrue(manifest.url(bukhari).contains("packs-hadith-v2026.11/hadith-bukhari.db"))
         assertEquals(4, manifest.byTier("prebundle").size)
         assertTrue(manifest.byTier("prebundle").any { it.id == "quran-core" })
         // family grouping: 51 translation packs

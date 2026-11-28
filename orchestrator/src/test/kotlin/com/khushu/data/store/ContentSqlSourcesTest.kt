@@ -45,7 +45,13 @@ class ContentSqlSourcesTest {
             assertNotNull(pack)
             assertTrue(pack!!.names.isNotEmpty())
             assertEquals(pack.total, pack.names.size)
-            assertNotNull(src.name(pack.langCode, 1))
+            assertEquals("أسماء الله الحسنى", pack.arabicTitle)
+            assertTrue(pack.names.all { it.glyph != null && it.glyph!!.pathData.isNotEmpty() })
+            val first = pack.names.first { it.number == 1 }
+            assertEquals("Ar-Raḥmān", first.transliterationDiacritic)
+            assertTrue(first.alternateMeanings.isNotEmpty())
+            assertEquals(15, pack.names.first { it.number == 80 }.glyph?.pathData?.size)
+            assertNotNull(src.name(pack.langCode, 1)?.glyph)
             // audio resolved to a GH URL, not a bare relative path
             assertTrue(src.name(pack.langCode, 1)?.audio?.startsWith("https://") == true || src.name(pack.langCode, 1)?.audio?.contains("names__") == true)
         }
