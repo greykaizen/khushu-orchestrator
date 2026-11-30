@@ -296,10 +296,13 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
     suspend fun nextJumuah(key: DayKey, after: Instant): PrayerJumuah? =
         o.engine.prayer.nextJumuah(key.location, after, key.zoneId, key.settings.prayerConfig)
 
-    /** Ishraq → Dhuhr-entry voluntary window from the cached [DayModel], honoring `offsets.duha`. */
+    /** Ishraq → Dhuhr-entry voluntary window anchored at `sunriseEnd` (`ishraq + offsets.sunrise`) plus `offsets.duha`. */
     suspend fun duha(key: DayKey): ClosedRange<Instant>? {
         val t = o.dayModel(key).prayerTimes
-        val start = t.ishraq?.plusSeconds(key.settings.prayerConfig.offsets.duha * 60L) ?: return null
+        val offsets = key.settings.prayerConfig.offsets
+        val sunriseEnd = t.ishraq?.plusSeconds(offsets.sunrise * 60L) ?: return null
+        val candidate = sunriseEnd.plusSeconds(offsets.duha * 60L)
+        val start = if (candidate < sunriseEnd) sunriseEnd else candidate
         val end = t.dhuhrEnters ?: return null
         return if (start <= end) start..end else null
     }
@@ -390,7 +393,10 @@ class PrayerNamespace internal constructor(private val o: KhushuOrchestrator) {
             SunWindow(preSunsetRaw, sunset)
         } else null
 
-        val duhaStart = ishraqBaseRaw.shift(offsets.duha)
+        val duhaStart = sunriseEnd?.let { end ->
+            val candidate = end.plusSeconds(offsets.duha * 60L)
+            if (candidate < end) end else candidate
+        }
         val tahajjudStart = t.lastThirdOfNight.shift(offsets.tahajjud)
 
         return PrayerSunWindows(

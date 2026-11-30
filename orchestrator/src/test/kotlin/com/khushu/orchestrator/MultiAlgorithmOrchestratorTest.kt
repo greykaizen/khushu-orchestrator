@@ -8,6 +8,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -121,5 +122,10 @@ class MultiAlgorithmOrchestratorTest {
         assertTrue(engineSun.sunriseForbidden!!.durationMinutes > 10)
         assertEquals(5, engineSun.zawaalForbidden!!.durationMinutes)
         assertTrue(ephemerisSun.preSunsetForbidden!!.durationMinutes > 10)
+        assertFalse(engineSun.duhaStart!!.isBefore(engineSun.sunriseForbidden!!.end))
+        assertEquals(
+            4L * 60L,
+            engineSun.duhaStart!!.epochSecond - engineSun.sunriseForbidden!!.end.epochSecond,
+        )
     }
 }
