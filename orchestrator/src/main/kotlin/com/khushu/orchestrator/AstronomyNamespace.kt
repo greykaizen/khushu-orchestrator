@@ -2,10 +2,16 @@ package com.khushu.orchestrator
 
 import com.khushu.orchestrator.config.AltitudeConventions
 import com.khushu.orchestrator.config.HilalForecastDay
+import com.khushu.orchestrator.config.GlobalSolarEclipse
 import com.khushu.orchestrator.config.HilalReport
+import com.khushu.orchestrator.config.LocalSolarEclipse
+import com.khushu.orchestrator.config.LunarEclipse
+import com.khushu.orchestrator.config.LunarEclipseDetails
 import com.khushu.orchestrator.config.LunarPosition
 import com.khushu.orchestrator.config.Location
 import com.khushu.orchestrator.config.MonthlyMoonTrack
+import com.khushu.orchestrator.config.MoonDistanceExtreme
+import com.khushu.orchestrator.config.MoonLibration
 import com.khushu.orchestrator.config.MoonState
 import com.khushu.orchestrator.config.RiseSet
 import com.khushu.orchestrator.config.Seasons
@@ -13,6 +19,7 @@ import com.khushu.orchestrator.config.SolarDayPhases
 import com.khushu.orchestrator.config.SolarDayTrack
 import com.khushu.orchestrator.config.SolarEvents
 import com.khushu.orchestrator.config.SolarPosition
+import com.khushu.orchestrator.config.SunShadow
 import com.khushu.orchestrator.config.SunTrack
 import com.khushu.orchestrator.config.UpcomingMoonPhase
 import java.time.Duration
@@ -35,6 +42,7 @@ class AstronomyNamespace internal constructor(private val o: KhushuOrchestrator)
 
     val sun = SunNamespace(o)
     val moon = MoonNamespace(o)
+    val eclipse = EclipseNamespace(o)
     val hilal = HilalNamespace(o)
 
     /** Equinoxes and solstices for a civil [year]. */
@@ -73,6 +81,18 @@ class AstronomyNamespace internal constructor(private val o: KhushuOrchestrator)
             zoneId: ZoneId,
             conventions: AltitudeConventions,
         ): SolarEvents = o.engine.astronomy.sun.events(location, date, zoneId, conventions)
+
+        /** Sun position at one canonical event instant (event azimuth/altitude). */
+        fun eventPosition(location: Location, event: com.khushu.orchestrator.config.SolarEvent): SolarPosition =
+            o.engine.astronomy.sun.eventPosition(location, event)
+
+        /** Shadow ratio/length for a vertical object; null when the Sun is at/below the horizon. */
+        fun shadow(location: Location, instant: Instant, objectHeightMeters: Double = 1.0): SunShadow? =
+            o.engine.astronomy.sun.shadow(location, instant, objectHeightMeters)
+
+        /** Solar midnight (anti-transit) for the night ending [date]. */
+        fun antiTransit(location: Location, date: LocalDate, zoneId: ZoneId): Long =
+            o.engine.astronomy.sun.antiTransit(location, date, zoneId)
 
         /** The full semantic solar day: twilight bands with explicit night ownership. */
         fun phases(location: Location, date: LocalDate, zoneId: ZoneId): SolarDayPhases =
@@ -132,6 +152,52 @@ class AstronomyNamespace internal constructor(private val o: KhushuOrchestrator)
         /** Next full moon (180°) at or after [after]. */
         fun nextFullMoon(after: Instant): UpcomingMoonPhase? =
             o.engine.astronomy.moon.nextFullMoon(after)
+
+        /** First occurrence of [targetPhaseDeg] (0/90/180/270) at or after [after]. */
+        fun nextPhase(targetPhaseDeg: Double, after: Instant): UpcomingMoonPhase? =
+            o.engine.astronomy.moon.nextPhase(targetPhaseDeg, after)
+
+        /** Perigee/apogee distance extremes in [from, to] (≤ 50 years). */
+        fun distanceExtremes(from: Instant, to: Instant): List<MoonDistanceExtreme> =
+            o.engine.astronomy.moon.distanceExtremes(from, to)
+
+        /** Legacy geocentric entry point; prefer `eclipse.solar.nextGlobal`. */
+        fun nextGlobalSolarEclipse(after: Instant): GlobalSolarEclipse? =
+            o.engine.astronomy.moon.nextGlobalSolarEclipse(after)
+
+        /** Legacy geocentric entry point; prefer `eclipse.lunar.nextGlobal`. */
+        fun nextLunarEclipse(after: Instant): LunarEclipse? =
+            o.engine.astronomy.moon.nextLunarEclipse(after)
+
+        /** Geocentric libration angles and apparent size at [instant]. */
+        fun libration(instant: Instant): MoonLibration =
+            o.engine.astronomy.moon.libration(instant)
+    }
+
+    /** Eclipse facts: geocentric search plus local contacts and altitudes. */
+    class EclipseNamespace internal constructor(private val o: KhushuOrchestrator) {
+        val solar = SolarEclipseNamespace(o)
+        val lunar = LunarEclipseNamespace(o)
+
+        class SolarEclipseNamespace internal constructor(private val o: KhushuOrchestrator) {
+            /** Next solar eclipse anywhere on Earth, at/after [after]. */
+            fun nextGlobal(after: Instant): GlobalSolarEclipse? =
+                o.engine.astronomy.eclipse.solar.nextGlobal(after)
+
+            /** Next solar eclipse visible at [location], with contacts + contact altitudes. */
+            fun nextLocal(location: Location, after: Instant): LocalSolarEclipse? =
+                o.engine.astronomy.eclipse.solar.nextLocal(location, after)
+        }
+
+        class LunarEclipseNamespace internal constructor(private val o: KhushuOrchestrator) {
+            /** Next lunar eclipse anywhere on Earth, at/after [after]. */
+            fun nextGlobal(after: Instant): LunarEclipse? =
+                o.engine.astronomy.eclipse.lunar.nextGlobal(after)
+
+            /** Next lunar eclipse with phase contacts and local Moon altitudes. */
+            fun nextLocal(location: Location, after: Instant): LunarEclipseDetails? =
+                o.engine.astronomy.eclipse.lunar.nextLocal(location, after)
+        }
     }
 
     /** Crescent-sighting (hilal) visibility reports anchored to local sunset. */

@@ -38,6 +38,9 @@ data class DaySettings(
     val maxSections: Int = 2,
     /** Tabular Hijri day offset (determines Ramadan context for interval delays). */
     val hijriOffsetDays: Int = 0,
+    val calendarSystem: com.khushu.engine.calendar.CalendarSystem =
+        com.khushu.engine.calendar.CalendarSystem.UMM_AL_QURA,
+    val calendarCountryCode: String? = null,
 ) {
     init {
         require(maxSections in 1..6) { "maxSections must be 1..6" }
@@ -80,6 +83,8 @@ class DayModel internal constructor(
      */
     val occasions: List<com.khushu.engine.prayer.Prayer.Occurrence> =
         com.khushu.engine.prayer.Prayer.occasionsFrom(prayerTimes),
+    /** Computed Hijri date for this civil day (reused by Calendar / NotificationPlanner). */
+    val hijri: com.khushu.engine.calendar.HijriDate? = null,
 ) {
     /**
      * Trigger boundaries, sorted ascending: every instant where the correct
@@ -140,47 +145,70 @@ class DayModel internal constructor(
  * lock-free path (an access-order LinkedHashMap mutates on every read, so an
  * unsynchronized peek raced with a mid-build get — v1.4.2 fix).
  */
-internal class DayModelCache(private val capacity: Int = 4) {
+internal class DayModelCache(private val capacity: Int = 16) {
     private val mutex = Mutex()
     private val map = LinkedHashMap<DayKey, DayModel>(capacity, 0.75f, true)
+    private var globalGeneration: Long = 0L
+    private val keyGenerations = HashMap<DayKey, Long>()
     /**
-     * One in-flight build per KEY. The old code held [mutex] across the whole
-     * suspending build, so a cold status call (3–4 neighbour days) built them
-     * strictly serially — corpus I/O + engine math all queued behind one lock.
-     * Now different days build concurrently; same-key callers share one build.
+     * One in-flight build per KEY. Different days build concurrently while
+     * same-key callers share one build; generation checks guard against stale
+     * builds committing after [invalidate] or [clear].
      */
-    private val inFlight = HashMap<DayKey, CompletableDeferred<DayModel>>()
+    private val inFlight = HashMap<DayKey, Pair<Pair<Long, Long>, CompletableDeferred<DayModel>>>()
 
     /** Non-building lookup — null when absent. */
     suspend fun peek(key: DayKey): DayModel? = mutex.withLock { map[key] }
 
     suspend fun get(key: DayKey, build: suspend (DayKey) -> DayModel): DayModel {
-        mutex.withLock { map[key]?.let { return it } }
-        val (deferred, owner) = mutex.withLock {
-            inFlight[key]?.let { return@withLock it to false }
-            CompletableDeferred<DayModel>().also { inFlight[key] = it } to true
-        }
-        if (!owner) return deferred.await()
-        return try {
-            val model = build(key)
-            mutex.withLock {
-                map[key] = model
-                while (map.size > capacity) map.remove(map.keys.first())
+        while (true) {
+            val (deferred, owner, gens) = mutex.withLock {
+                map[key]?.let { return it }
+                val existing = inFlight[key]
+                if (existing != null) {
+                    Triple(existing.second, false, existing.first)
+                } else {
+                    val created = CompletableDeferred<DayModel>()
+                    val g = globalGeneration to (keyGenerations[key] ?: 0L)
+                    inFlight[key] = g to created
+                    Triple(created, true, g)
+                }
             }
-            deferred.complete(model)
-            model
-        } catch (t: Throwable) {
-            deferred.completeExceptionally(t)
-            throw t
-        } finally {
-            mutex.withLock { inFlight.remove(key) }
+            if (!owner) return deferred.await()
+            return try {
+                val model = build(key)
+                mutex.withLock {
+                    val currentKeyGen = keyGenerations[key] ?: 0L
+                    if (globalGeneration == gens.first && currentKeyGen == gens.second) {
+                        map[key] = model
+                        while (map.size > capacity) map.remove(map.keys.first())
+                    }
+                }
+                deferred.complete(model)
+                model
+            } catch (t: Throwable) {
+                deferred.completeExceptionally(t)
+                throw t
+            } finally {
+                mutex.withLock {
+                    if (inFlight[key]?.second === deferred) inFlight.remove(key)
+                }
+            }
         }
     }
 
-    suspend fun clear() = mutex.withLock { map.clear() }
+    suspend fun clear() = mutex.withLock {
+        globalGeneration++
+        keyGenerations.clear()
+        map.clear()
+        inFlight.clear()
+    }
 
     /** Drop one day's plan only — forceRecompute no longer nukes the whole LRU. */
-    suspend fun invalidate(key: DayKey) = mutex.withLock { map.remove(key) }
+    suspend fun invalidate(key: DayKey) = mutex.withLock {
+        keyGenerations[key] = (keyGenerations[key] ?: 0L) + 1L
+        map.remove(key)
+    }
 }
 
 /**
@@ -220,6 +248,7 @@ class KhushuOrchestrator(
 ) : AutoCloseable {
     /** Content retrieval — absorbed from khushu-data-api (v1.4.0); package `com.khushu.data` retained. */
     internal val data: KhushuContent = KhushuContent(fetcher, resolver, atlasFetcher)
+    internal val cachedEngine: com.khushu.engine.CachedEngine = com.khushu.engine.CachedEngine(engine)
     private val cache = DayModelCache()
 
     val dua = DuaNamespace(this)
@@ -323,18 +352,36 @@ class KhushuOrchestrator(
      */
     suspend fun invalidateDuaIndex() {
         slugMutex.withLock { duaSlugIndex = null }
+        data.islamicEvents.invalidateCache()
+        cachedEngine.clearCaches()
+        calendar.invalidateCaches()
         cache.clear()
     }
+
+    suspend fun invalidateAllCaches() = invalidateDuaIndex()
 
     private suspend fun build(key: DayKey): DayModel {
         // O(1) slug lookups per probe; the index is built once per process.
         val bySlug = duaSlugIndex()
 
+        val dayCalendarConfig = com.khushu.engine.calendar.CalendarConfiguration(
+            primary = com.khushu.engine.calendar.CalendarConfiguration.Side.GREGORIAN,
+            secondary = com.khushu.engine.calendar.CalendarConfiguration.Side.HIJRI,
+            system = key.settings.calendarSystem,
+            hijriOffsetDays = key.settings.hijriOffsetDays,
+            countryCode = key.settings.calendarCountryCode,
+        )
+        val dataset = if (dayCalendarConfig.system == com.khushu.engine.calendar.CalendarSystem.COUNTRY_SIGHTED) {
+            runCatching { data.islamicEvents.countryDataset() }
+                .getOrDefault(com.khushu.engine.calendar.CountryHijriDataset.EMPTY)
+        } else {
+            com.khushu.engine.calendar.CountryHijriDataset.EMPTY
+        }
         val hijri = runCatching {
-            engine.calendar.hijri(key.date, key.settings.hijriOffsetDays)
+            cachedEngine.hijri(key.date, dayCalendarConfig, dataset)
         }.getOrNull()
         val nextHijri = runCatching {
-            engine.calendar.hijri(key.date.plusDays(1), key.settings.hijriOffsetDays)
+            cachedEngine.hijri(key.date.plusDays(1), dayCalendarConfig, dataset)
         }.getOrNull()
         val times = engine.prayer.times(
             key.location,
@@ -367,8 +414,14 @@ class KhushuOrchestrator(
         // boundary + host-setting window start so every slot match is captured.
         val probePoints = buildList {
             add(now)
-            listOf(times.fajr.raw, times.sunrise.raw, times.dhuhr.raw, times.asr.raw,
-                times.maghrib.raw, times.isha.raw).forEach { b -> b?.let { add(it) } }
+            listOf(
+                times.fajr.adjusted ?: times.fajr.raw,
+                times.sunrise.adjusted ?: times.sunrise.raw,
+                times.dhuhr.adjusted ?: times.dhuhr.raw,
+                times.asr.adjusted ?: times.asr.raw,
+                times.maghrib.adjusted ?: times.maghrib.raw,
+                times.isha.adjusted ?: times.isha.raw,
+            ).forEach { b -> b?.let { add(it) } }
             anchors.let {
                 it.lastThird?.let(::add)
                 it.midnight?.let(::add)
@@ -384,6 +437,6 @@ class KhushuOrchestrator(
                 seen.putIfAbsent(s.subcategory to s.window, s)
             }
         }
-        return DayModel(key, times, nextFajr, seen.values.toList())
+        return DayModel(key, times, nextFajr, seen.values.toList(), hijri = hijri)
     }
 }

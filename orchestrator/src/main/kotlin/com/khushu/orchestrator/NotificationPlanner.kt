@@ -46,7 +46,15 @@ internal object NotificationPlanner {
                 settings = request.daySettings,
             )
             val model = o.dayModel(dayKey)
-            val hijri = o.calendar.hijri(date, request.calendarConfig.hijriOffsetDays)
+            val hijri = if (
+                request.calendarConfig.system == request.daySettings.calendarSystem &&
+                request.calendarConfig.hijriOffsetDays == request.daySettings.hijriOffsetDays &&
+                request.calendarConfig.countryCode == request.daySettings.calendarCountryCode
+            ) {
+                model.hijri ?: o.calendar.hijri(date, request.calendarConfig)
+            } else {
+                o.calendar.hijri(date, request.calendarConfig)
+            }
 
             addPrayerNotifications(o, dayKey, model, date, zone, request, candidates)
             addMissedPrayerNotifications(model, date, request, candidates)
@@ -502,7 +510,7 @@ internal object NotificationPlanner {
 
         if (rules.alignedReadableEnabled) {
             val t = localInstant(rules.alignedReadableTime)
-            val events = eventTitlesForDate(o, date, request.calendarConfig.hijriOffsetDays)
+            val events = eventTitlesForDate(o, date, request.calendarConfig)
             val cue = request.cueProvider?.pickCue(
                 RecommendationCueContext(
                     date = date,
@@ -627,10 +635,9 @@ internal object NotificationPlanner {
         }
 
         if (rules.endOfMonthEnabled && hijri.day >= 29) {
-            val remaining = runCatching {
-                o.engine.calendar.facts.remainingDaysInMonth(date, request.calendarConfig)
-            }.getOrNull()
-            val isLastDay = remaining == 0 || o.calendar.hijri(date.plusDays(1), offset).month != hijri.month
+            val lengths = o.calendar.hijriMonthLengths(hijri.year, request.calendarConfig)
+            val isLastDay = hijri.day >= lengths[hijri.month - 1] ||
+                o.calendar.hijri(date.plusDays(1), request.calendarConfig).month != hijri.month
             if (isLastDay) {
                 val t = date.atTime(rules.endOfMonthTime).atZone(zone).toInstant()
                 out += PlannedNotification(
@@ -650,7 +657,7 @@ internal object NotificationPlanner {
         }
 
         if (rules.eventOnDateEnabled) {
-            val events = eventTitlesForDate(o, date, offset)
+            val events = eventTitlesForDate(o, date, request.calendarConfig)
             if (events.isNotEmpty()) {
                 val t = date.atTime(rules.eventOnDateTime).atZone(zone).toInstant()
                 val joined = events.joinToString(" · ")
@@ -683,7 +690,7 @@ internal object NotificationPlanner {
                 ) {
                     val trigger = Instant.ofEpochMilli(report.bestTimeEpochMs)
                         .minusMinutes(rules.moonSightingLeadMinutes.coerceIn(0, 60).toLong())
-                    val nextMonthHijri = o.calendar.hijri(date.plusDays(2), offset)
+                    val nextMonthHijri = o.calendar.hijri(date.plusDays(2), request.calendarConfig)
                     out += PlannedNotification(
                         stableId = "moon.hilal:$date",
                         dedupKey = "moon.hilal:${hijri.year}-${hijri.month}",
@@ -719,14 +726,14 @@ internal object NotificationPlanner {
     private suspend fun eventTitlesForDate(
         o: KhushuOrchestrator,
         date: LocalDate,
-        offset: Int,
+        config: com.khushu.engine.calendar.CalendarConfiguration,
     ): List<String> {
         val fromData = runCatching {
-            o.calendar.eventsFor(listOf(date), offset).firstOrNull()?.events.orEmpty().map { it.title }
+            o.calendar.eventsFor(listOf(date), config).firstOrNull()?.events.orEmpty().map { it.title }
         }.getOrNull().orEmpty()
         if (fromData.isNotEmpty()) return fromData.distinct()
         return runCatching {
-            o.engine.calendar.events(date, offset).map { it.title }
+            o.engine.calendar.events(date, config.hijriOffsetDays).map { it.title }
         }.getOrDefault(emptyList()).distinct()
     }
 
@@ -737,10 +744,10 @@ internal object NotificationPlanner {
         config: com.khushu.engine.calendar.CalendarConfiguration,
     ): Int {
         val dataCount = runCatching {
-            o.content.islamicEventsForHijriMonth(hijriMonth).size
+            o.content.islamicEventsForHijriMonth(hijriMonth).count { it.defaultEnabled }
         }.getOrNull()
         if (dataCount != null && dataCount > 0) return dataCount
-        val bounds = runCatching { o.engine.calendar.month.boundaries(hijriYear, hijriMonth, config) }.getOrNull()
+        val bounds = runCatching { o.calendar.monthBoundaries(hijriYear, hijriMonth, config) }.getOrNull()
             ?: return 0
         return runCatching {
             o.engine.calendar.eventsInRange(bounds.firstCivilDate..bounds.lastCivilDate, config.hijriOffsetDays).size

@@ -5,7 +5,13 @@ import com.khushu.data.model.AsmaName
 import com.khushu.data.model.AsmaPack
 import com.khushu.data.model.WbwLangPack
 import com.khushu.data.model.WbwWord
+import com.khushu.data.repo.CalendarEventLocalization
 import com.khushu.data.repo.IslamicEventEntry
+import com.khushu.data.repo.IslamicEventPack
+import com.khushu.engine.calendar.CountryHijriDataset
+import com.khushu.engine.calendar.CountryHijriTable
+import com.khushu.engine.calendar.SightingConfirmationFlags
+import java.time.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -122,25 +128,171 @@ class SqlAsmaSource(private val content: SqlStore, private val assets: AssetReso
     }
 }
 
-/** SQL-backed Islamic calendar events over `calendar_events`. */
+/** SQL-backed Islamic calendar corpus over `calendar_events` and v2026.13+ sibling tables. */
 class SqlEventsSource(private val content: SqlStore) {
-    suspend fun all(): List<IslamicEventEntry> = content.query(
-        "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence " +
-            "FROM calendar_events ORDER BY hijri_month, hijri_day",
-    ).map { r ->
-        IslamicEventEntry(
-            id = r.stringAt(0) ?: "", title = r.stringAt(1) ?: "", hijriMonth = r.intAt(2) ?: 0,
-            hijriDay = r.intAt(3) ?: 0, category = r.stringAt(4) ?: "", recurrence = r.stringAt(5) ?: "",
-            source = r.stringAt(6) ?: "", confidence = r.stringAt(7) ?: "",
-        )
+
+    private var hasRichEventColumns: Boolean? = null
+
+    private suspend fun isRichEventSchema(): Boolean {
+        hasRichEventColumns?.let { return it }
+        val cols = runCatching {
+            content.query("PRAGMA table_info(calendar_events)").mapNotNull { it.stringAt(1) }.toSet()
+        }.getOrDefault(emptySet())
+        val rich = "pack_id" in cols && "description" in cols && "default_enabled" in cols
+        hasRichEventColumns = rich
+        return rich
     }
 
-    suspend fun forHijriMonth(month: Int): List<IslamicEventEntry> = content.query(
-        "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence " +
-            "FROM calendar_events WHERE hijri_month=? ORDER BY hijri_day", listOf(month),
-    ).map { r ->
-        IslamicEventEntry(r.stringAt(0) ?: "", r.stringAt(1) ?: "", r.intAt(2) ?: 0, r.intAt(3) ?: 0,
-            r.stringAt(4) ?: "", r.stringAt(5) ?: "", r.stringAt(6) ?: "", r.stringAt(7) ?: "")
+    suspend fun all(): List<IslamicEventEntry> {
+        val rich = isRichEventSchema()
+        val sql = if (rich) {
+            "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence, " +
+                "pack_id, description, significance, citation, wiki_key, default_enabled " +
+                "FROM calendar_events ORDER BY hijri_month, hijri_day, id"
+        } else {
+            "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence " +
+                "FROM calendar_events ORDER BY hijri_month, hijri_day"
+        }
+        return content.query(sql).map { r -> rowToEntry(r, rich) }
+    }
+
+    suspend fun forHijriMonth(month: Int): List<IslamicEventEntry> {
+        val rich = isRichEventSchema()
+        val sql = if (rich) {
+            "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence, " +
+                "pack_id, description, significance, citation, wiki_key, default_enabled " +
+                "FROM calendar_events WHERE hijri_month=? ORDER BY hijri_day, id"
+        } else {
+            "SELECT id, title, hijri_month, hijri_day, category, recurrence, source, confidence " +
+                "FROM calendar_events WHERE hijri_month=? ORDER BY hijri_day"
+        }
+        return content.query(sql, listOf(month)).map { r -> rowToEntry(r, rich) }
+    }
+
+    suspend fun packs(): List<IslamicEventPack> = runCatching {
+        val cols = content.query("PRAGMA table_info(calendar_packs)").mapNotNull { it.stringAt(1) }.toSet()
+        val sql = if ("default_enabled" in cols) {
+            "SELECT id, title, source, default_enabled FROM calendar_packs ORDER BY id"
+        } else {
+            "SELECT id, title, source FROM calendar_packs ORDER BY id"
+        }
+        content.query(sql).map { r ->
+            IslamicEventPack(
+                id = r.stringAt(0) ?: "",
+                title = r.stringAt(1) ?: "",
+                source = r.stringAt(2) ?: "",
+                defaultEnabled = if ("default_enabled" in cols) (r.intAt(3) ?: 1) != 0 else true,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun localizations(): List<CalendarEventLocalization> = runCatching {
+        content.query(
+            "SELECT event_id, mp_key, locale, title_confirmed, title_tentative, wiki_url " +
+                "FROM calendar_event_localizations",
+        ).map { r ->
+            CalendarEventLocalization(
+                eventId = r.stringAt(0) ?: "",
+                mpKey = r.stringAt(1),
+                locale = r.stringAt(2) ?: "default",
+                titleConfirmed = r.stringAt(3) ?: "",
+                titleTentative = r.stringAt(4) ?: "",
+                wikiUrl = r.stringAt(5)?.takeIf { it.isNotBlank() },
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun monthNames(): Map<String, List<String>> = runCatching {
+        val grouped = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
+        content.query("SELECT locale, month_number, name FROM calendar_month_names ORDER BY locale, month_number")
+            .forEach { r ->
+                val loc = r.stringAt(0) ?: return@forEach
+                val num = r.intAt(1) ?: return@forEach
+                val name = r.stringAt(2) ?: return@forEach
+                grouped.getOrPut(loc) { mutableListOf() }.add(num to name)
+            }
+        grouped.mapValues { (_, list) -> list.sortedBy { it.first }.map { it.second } }
+            .filterValues { it.size == 12 }
+    }.getOrDefault(emptyMap())
+
+    suspend fun weekdayNames(): Map<String, List<String>> = runCatching {
+        val grouped = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
+        content.query("SELECT locale, day_number, name FROM calendar_weekday_names ORDER BY locale, day_number")
+            .forEach { r ->
+                val loc = r.stringAt(0) ?: return@forEach
+                val num = r.intAt(1) ?: return@forEach
+                val name = r.stringAt(2) ?: return@forEach
+                grouped.getOrPut(loc) { mutableListOf() }.add(num to name)
+            }
+        grouped.mapValues { (_, list) -> list.sortedBy { it.first }.map { it.second } }
+            .filterValues { it.size == 7 }
+    }.getOrDefault(emptyMap())
+
+    suspend fun countryHijriDataset(): CountryHijriDataset = runCatching {
+        val byCountry = LinkedHashMap<String, MutableMap<Int, List<LocalDate>>>()
+        content.query("SELECT country_code, hijri_year, month_starts_json FROM calendar_country_tables")
+            .forEach { r ->
+                val cc = r.stringAt(0) ?: return@forEach
+                val year = r.intAt(1) ?: return@forEach
+                val raw = r.stringAt(2) ?: return@forEach
+                val dates = parseJsonStringList(raw).map { LocalDate.parse(it) }
+                if (dates.size == 12) {
+                    byCountry.getOrPut(cc) { LinkedHashMap() }[year] = dates
+                }
+            }
+        if (byCountry.isEmpty()) return CountryHijriDataset.EMPTY
+        val tables = byCountry.mapValues { (cc, years) -> CountryHijriTable(cc, years) }
+
+        val rawFlags = LinkedHashMap<Pair<String, Int>, Triple<Boolean?, Boolean?, Boolean?>>()
+        runCatching {
+            content.query("SELECT event_key, hijri_year, country_code, confirmed FROM calendar_sightings")
+                .forEach { r ->
+                    val ev = r.stringAt(0) ?: return@forEach
+                    val yr = r.intAt(1) ?: return@forEach
+                    val cc = r.stringAt(2) ?: return@forEach
+                    val conf = (r.intAt(3) ?: 0) != 0
+                    val k = cc to yr
+                    val prev = rawFlags[k] ?: Triple(null, null, null)
+                    rawFlags[k] = when (ev) {
+                        "ramadan" -> prev.copy(first = conf)
+                        "eidulfitr" -> prev.copy(second = conf)
+                        "eiduladha" -> prev.copy(third = conf)
+                        else -> prev
+                    }
+                }
+        }
+        val sightings = rawFlags.mapValues { (_, t) ->
+            SightingConfirmationFlags(
+                ramadanConfirmed = t.first,
+                eidAlFitrConfirmed = t.second,
+                eidAlAdhaConfirmed = t.third,
+            )
+        }
+        CountryHijriDataset(tables = tables, sightings = sightings)
+    }.getOrDefault(CountryHijriDataset.EMPTY)
+
+    private fun rowToEntry(r: Row, rich: Boolean) = IslamicEventEntry(
+        id = r.stringAt(0) ?: "",
+        title = r.stringAt(1) ?: "",
+        hijriMonth = r.intAt(2) ?: 0,
+        hijriDay = r.intAt(3) ?: 0,
+        category = r.stringAt(4) ?: "",
+        recurrence = r.stringAt(5) ?: "",
+        source = r.stringAt(6) ?: "",
+        confidence = r.stringAt(7) ?: "",
+        packId = if (rich) r.stringAt(8) ?: "khushu-core-islamic-events" else "khushu-core-islamic-events",
+        description = if (rich) r.stringAt(9) ?: "" else "",
+        significance = if (rich) r.stringAt(10) ?: "" else "",
+        citation = if (rich) r.stringAt(11) ?: "" else "",
+        wikiKey = if (rich) r.stringAt(12) else null,
+        defaultEnabled = if (rich) (r.intAt(13) ?: 1) != 0 else true,
+    )
+
+    private fun parseJsonStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            Json.parseToJsonElement(raw).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
     }
 }
 

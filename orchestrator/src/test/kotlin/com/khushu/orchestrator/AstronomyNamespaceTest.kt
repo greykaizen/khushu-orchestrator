@@ -89,6 +89,33 @@ class AstronomyNamespaceTest {
     }
 
     @Test
+    fun eclipseAndDerivedFactsAreReachableFromTheNamespace() {
+        val after = Instant.parse("2026-01-01T00:00:00Z")
+
+        val solar = assertNotNull(orch.astronomy.eclipse.solar.nextLocal(location, after))
+        assertTrue(solar.contacts.isNotEmpty())
+        assertEquals(solar.contacts.sortedBy { it.epochMs }, solar.contacts)
+
+        val lunar = assertNotNull(orch.astronomy.eclipse.lunar.nextLocal(location, after))
+        assertTrue(lunar.contacts.isNotEmpty())
+        assertNotNull(orch.astronomy.eclipse.solar.nextGlobal(after))
+        assertNotNull(orch.astronomy.eclipse.lunar.nextGlobal(after))
+
+        val extremes = orch.astronomy.moon.distanceExtremes(after, after.plusSeconds(90L * 86_400))
+        assertTrue(extremes.isNotEmpty())
+        assertNotNull(orch.astronomy.moon.nextPhase(180.0, after))
+        assertTrue(orch.astronomy.sun.antiTransit(location, date, zone) > 0L)
+        assertTrue(orch.astronomy.moon.libration(after).distanceKm > 300_000.0)
+
+        val sunrise = orch.astronomy.sun.events(location, date, zone).events
+            .first { it.type == SolarEventType.SUNRISE }
+        assertEquals(
+            orch.astronomy.sun.position(location, Instant.ofEpochMilli(sunrise.epochMs)),
+            orch.astronomy.sun.eventPosition(location, sunrise),
+        )
+    }
+
+    @Test
     fun seasonsReturnsFourInstantsForTheYear() {
         val seasons = orch.astronomy.seasons(2026)
         assertTrue(seasons.marchEquinox < seasons.juneSolstice)

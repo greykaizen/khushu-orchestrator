@@ -41,7 +41,8 @@ class JsonRetirementTest {
     fun eventsServeFromPackWithoutAnyJsonTransport() = runTest {
         val content = KhushuContent(fetcher = null, resolver = resolver)
         val events = content.islamicEvents.all()
-        assertEquals(11, events.size)
+        assertTrue(events.size >= 50, "expected >= 50 events from SQL pack, got ${events.size}")
+        assertEquals(19, events.count { it.packId == "khushu-core-islamic-events" })
         val ashura = events.first { it.id == "ashura" }
         assertEquals(1, ashura.hijriMonth)
         assertEquals(10, ashura.hijriDay)

@@ -1235,56 +1235,158 @@ class IslamicEventsApi internal constructor(
     private val resolver: SqlStoreResolver? = null,
 ) {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-    private var cache: List<IslamicEventEntry>? = null
-    /**
-     * SQL-backed source when the host resolves `content`; else null → JSON.
-     * Resolved lazily on first SUSPENDING use — the old runBlocking in a field
-     * initializer blocked whichever thread constructed the API (Main in hosts).
-     */
-    private var sqlSource: SqlEventsSource? = null
-    private var sqlResolved = false
+    private val stateMutex = Mutex()
     private val jsonFetcher: ContentFetcher? = fetcher
 
+    @Volatile private var sqlSource: SqlEventsSource? = null
+    @Volatile private var sqlEventsCache: List<IslamicEventEntry>? = null
+    @Volatile private var sqlByMonthCache: Map<Int, List<IslamicEventEntry>>? = null
+    @Volatile private var sqlPacksCache: List<IslamicEventPack>? = null
+    @Volatile private var sqlLocalizationsCache: List<CalendarEventLocalization>? = null
+    @Volatile private var sqlMonthNamesCache: Map<String, List<String>>? = null
+    @Volatile private var sqlWeekdayNamesCache: Map<String, List<String>>? = null
+    @Volatile private var sqlCountryDatasetCache: com.khushu.engine.calendar.CountryHijriDataset? = null
+    @Volatile private var jsonFallbackCache: List<IslamicEventEntry>? = null
+
+    /**
+     * SQL-backed source resolved lazily inside [stateMutex]. Never latches a
+     * `null` result permanently: if the `content` pack initializes later on, the
+     * very next call resolves SQLite and clears any transient JSON fallback cache.
+     */
     private suspend fun resolvedSqlSource(): SqlEventsSource? {
-        if (!sqlResolved) {
-            sqlSource = resolver?.resolve("content")?.let { SqlEventsSource(it) }
-            sqlResolved = true
+        sqlSource?.let { return it }
+        return stateMutex.withLock {
+            sqlSource?.let { return@withLock it }
+            resolver?.resolve("content")?.let { SqlEventsSource(it) }?.also {
+                sqlSource = it
+                jsonFallbackCache = null
+            }
         }
-        return sqlSource
     }
 
-    /** All event entries (title/category/hijri anchors/source/confidence). */
-    suspend fun all(): List<IslamicEventEntry> =
-        resolvedSqlSource()?.all() ?: jsonAll()
-
-    private suspend fun jsonAll(): List<IslamicEventEntry> = cache ?: run {
-        val root = json.parseToJsonElement(
-            (jsonFetcher ?: error("IslamicEvents: no SQL store resolved and no ContentFetcher configured"))
-                .fetch("assets/islamic_calendar/islamic_events.json").decodeToString(),
-        ).jsonObject
-        val out = root["events"]!!.jsonArray.map { el ->
-            val o = el.jsonObject
-            IslamicEventEntry(
-                id = o["id"]!!.jsonPrimitive.content,
-                title = o["title"]!!.jsonPrimitive.content,
-                hijriMonth = o["hijriMonth"]!!.jsonPrimitive.int,
-                hijriDay = o["hijriDay"]!!.jsonPrimitive.int,
-                category = o["category"]?.jsonPrimitive?.content ?: "OTHER",
-                recurrence = o["recurrence"]?.jsonPrimitive?.content ?: "ANNUAL",
-                source = o["source"]?.jsonPrimitive?.content ?: "",
-                confidence = o["confidence"]?.jsonPrimitive?.content ?: "",
-            )
-        }
-        cache = out
-        out
+    /** Drop in-memory SQL/JSON caches (e.g., when packs reload). */
+    suspend fun invalidateCache() = stateMutex.withLock {
+        sqlSource = null
+        sqlEventsCache = null
+        sqlByMonthCache = null
+        sqlPacksCache = null
+        sqlLocalizationsCache = null
+        sqlMonthNamesCache = null
+        sqlWeekdayNamesCache = null
+        sqlCountryDatasetCache = null
+        jsonFallbackCache = null
     }
 
-    /** Entries for one hijri month (host overlays these on engine-computed dates). */
-    suspend fun forHijriMonth(month: Int): List<IslamicEventEntry> =
-        all().filter { it.hijriMonth == month }
+    /** All event entries (title/category/hijri anchors/source/confidence/descriptions). */
+    suspend fun all(): List<IslamicEventEntry> {
+        val sql = resolvedSqlSource()
+        if (sql != null) {
+            sqlEventsCache?.let { return it }
+            return stateMutex.withLock {
+                sqlEventsCache?.let { return@withLock it }
+                val loaded = sql.all()
+                sqlEventsCache = loaded
+                sqlByMonthCache = loaded.groupBy { it.hijriMonth }
+                loaded
+            }
+        }
+        return jsonAll()
+    }
+
+    private suspend fun jsonAll(): List<IslamicEventEntry> {
+        jsonFallbackCache?.let { return it }
+        return stateMutex.withLock {
+            jsonFallbackCache?.let { return@withLock it }
+            val root = json.parseToJsonElement(
+                (jsonFetcher ?: error("IslamicEvents: no SQL store resolved and no ContentFetcher configured"))
+                    .fetch("assets/islamic_calendar/islamic_events.json").decodeToString(),
+            ).jsonObject
+            val out = root["events"]!!.jsonArray.map { el ->
+                val o = el.jsonObject
+                IslamicEventEntry(
+                    id = o["id"]!!.jsonPrimitive.content,
+                    title = o["title"]!!.jsonPrimitive.content,
+                    hijriMonth = o["hijriMonth"]!!.jsonPrimitive.int,
+                    hijriDay = o["hijriDay"]!!.jsonPrimitive.int,
+                    category = o["category"]?.jsonPrimitive?.content ?: "OTHER",
+                    recurrence = o["recurrence"]?.jsonPrimitive?.content ?: "ANNUAL",
+                    source = o["source"]?.jsonPrimitive?.content ?: "",
+                    confidence = o["confidence"]?.jsonPrimitive?.content ?: "",
+                    description = o["description"]?.jsonPrimitive?.content ?: "",
+                    significance = o["significance"]?.jsonPrimitive?.content ?: "",
+                    citation = o["citation"]?.jsonPrimitive?.content ?: "",
+                    wikiKey = o["wikiKey"]?.jsonPrimitive?.content,
+                )
+            }
+            jsonFallbackCache = out
+            out
+        }
+    }
+
+    /** Entries for one hijri month (in-memory O(1) lookup after initial load). */
+    suspend fun forHijriMonth(month: Int): List<IslamicEventEntry> {
+        all()
+        return sqlByMonthCache?.get(month) ?: jsonFallbackCache?.filter { it.hijriMonth == month }.orEmpty()
+    }
+
+    suspend fun packs(): List<IslamicEventPack> {
+        val sql = resolvedSqlSource() ?: return emptyList()
+        sqlPacksCache?.let { return it }
+        return stateMutex.withLock {
+            sqlPacksCache ?: sql.packs().also { sqlPacksCache = it }
+        }
+    }
+
+    suspend fun localizations(): List<CalendarEventLocalization> {
+        val sql = resolvedSqlSource() ?: return emptyList()
+        sqlLocalizationsCache?.let { return it }
+        return stateMutex.withLock {
+            sqlLocalizationsCache ?: sql.localizations().also { sqlLocalizationsCache = it }
+        }
+    }
+
+    suspend fun monthNamesByLocale(): Map<String, List<String>> {
+        val sql = resolvedSqlSource() ?: return emptyMap()
+        sqlMonthNamesCache?.let { return it }
+        return stateMutex.withLock {
+            sqlMonthNamesCache ?: sql.monthNames().also { sqlMonthNamesCache = it }
+        }
+    }
+
+    suspend fun weekdayNamesByLocale(): Map<String, List<String>> {
+        val sql = resolvedSqlSource() ?: return emptyMap()
+        sqlWeekdayNamesCache?.let { return it }
+        return stateMutex.withLock {
+            sqlWeekdayNamesCache ?: sql.weekdayNames().also { sqlWeekdayNamesCache = it }
+        }
+    }
+
+    suspend fun countryDataset(): com.khushu.engine.calendar.CountryHijriDataset {
+        val sql = resolvedSqlSource() ?: return com.khushu.engine.calendar.CountryHijriDataset.EMPTY
+        sqlCountryDatasetCache?.let { return it }
+        return stateMutex.withLock {
+            sqlCountryDatasetCache ?: sql.countryHijriDataset().also { sqlCountryDatasetCache = it }
+        }
+    }
 }
 
-/** One display entry from the islamic_events export. */
+data class IslamicEventPack(
+    val id: String,
+    val title: String,
+    val source: String,
+    val defaultEnabled: Boolean = true,
+)
+
+data class CalendarEventLocalization(
+    val eventId: String,
+    val mpKey: String?,
+    val locale: String,
+    val titleConfirmed: String,
+    val titleTentative: String,
+    val wikiUrl: String?,
+)
+
+/** One display entry from the islamic_events / calendar_events corpus. */
 data class IslamicEventEntry(
     val id: String,
     val title: String,
@@ -1294,6 +1396,14 @@ data class IslamicEventEntry(
     val recurrence: String,
     val source: String,
     val confidence: String,
+    val packId: String = "khushu-core-islamic-events",
+    val description: String = "",
+    val significance: String = "",
+    val citation: String = "",
+    val wikiKey: String? = null,
+    val defaultEnabled: Boolean = true,
+    val wikiUrl: String? = null,
+    val confirmed: Boolean = true,
 )
 
 /** Curated-content surface: exclusive verse sets, recommended recitations, science topics. */

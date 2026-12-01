@@ -240,6 +240,10 @@ class ContentNamespace internal constructor(private val o: KhushuOrchestrator) {
     suspend fun islamicEvents() = o.data.islamicEvents.all()
     suspend fun islamicEventsForHijriMonth(month: Int) =
         o.data.islamicEvents.forHijriMonth(month)
+    suspend fun islamicEventPacks() = o.data.islamicEvents.packs()
+    suspend fun islamicEventLocalizations() = o.data.islamicEvents.localizations()
+    suspend fun hijriMonthNamesByLocale() = o.data.islamicEvents.monthNamesByLocale()
+    suspend fun countryHijriDataset() = o.data.islamicEvents.countryDataset()
 
     // ── adhan catalog ──────────────────────────────────────────────────────
 

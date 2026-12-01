@@ -21,8 +21,19 @@ typealias RegionalPrayerDefaults = com.khushu.engine.prayer.RegionalPrayerDefaul
 
 // ── calendar configuration ─────────────────────────────────────────────────
 typealias CalendarConfiguration = com.khushu.engine.calendar.CalendarConfiguration
+typealias CalendarSystem = com.khushu.engine.calendar.CalendarSystem
 typealias CalendarParams = com.khushu.engine.calendar.CalendarParams
 typealias CivilCalendarType = com.khushu.engine.calendar.CivilCalendarType
+typealias CountryHijriDataset = com.khushu.engine.calendar.CountryHijriDataset
+typealias CountryHijriTable = com.khushu.engine.calendar.CountryHijriTable
+typealias SightingConfirmationFlags = com.khushu.engine.calendar.SightingConfirmationFlags
+typealias ResolvedHijriDate = com.khushu.engine.calendar.ResolvedHijriDate
+typealias FastRule = com.khushu.engine.calendar.FastRule
+typealias MonthBoundaries = com.khushu.engine.calendar.MonthBoundaries
+typealias LunarDayFact = com.khushu.engine.calendar.LunarCalendarView.LunarDayFact
+typealias AutoCalendarSettings = com.khushu.engine.calendar.AutoCalendarSettings
+typealias Islamic16Chronology = com.khushu.engine.calendar.Islamic16Chronology
+typealias CountryHijriTables = com.khushu.engine.calendar.CountryHijriTables
 
 // NOTE: Kotlin cannot dereference nested classes through a typealias
 // (`Alias.Nested` is unsupported by design — verified 2.3.21/2.4.10), so the
@@ -54,6 +65,8 @@ typealias PrayerStreakStats = com.khushu.engine.prayer.Prayer.StreakStats
 typealias PrayerLogRecord = com.khushu.engine.prayer.Prayer.PrayerLogRecord
 typealias DualDate = com.khushu.engine.calendar.DualDate
 typealias DualDates = com.khushu.engine.calendar.DualDates
+typealias RegionalDate = com.khushu.engine.calendar.RegionalDate
+typealias RegionalCalendars = com.khushu.engine.calendar.RegionalCalendars
 
 // ── geo ────────────────────────────────────────────────────────────────────
 typealias Location = com.khushu.engine.core.geo.Location
@@ -74,7 +87,17 @@ typealias SunQiblaRelation = com.khushu.engine.qibla.SunQiblaRelation
 typealias SolarPosition = com.khushu.engine.astronomy.SolarPosition
 typealias LunarPosition = com.khushu.engine.astronomy.LunarPosition
 typealias MoonState = com.khushu.engine.astronomy.MoonState
+typealias MoonLibration = com.khushu.engine.astronomy.MoonLibration
+typealias MoonDistanceExtreme = com.khushu.engine.astronomy.MoonDistanceExtreme
+typealias SunShadow = com.khushu.engine.astronomy.SunShadow
 typealias RiseSet = com.khushu.engine.astronomy.RiseSet
+typealias EclipseKind = com.khushu.engine.astronomy.EclipseKind
+typealias GlobalSolarEclipse = com.khushu.engine.astronomy.GlobalSolarEclipse
+typealias LunarEclipse = com.khushu.engine.astronomy.LunarEclipse
+typealias EclipseContactKind = com.khushu.engine.astronomy.EclipseContactKind
+typealias EclipseContact = com.khushu.engine.astronomy.EclipseContact
+typealias LocalSolarEclipse = com.khushu.engine.astronomy.LocalSolarEclipse
+typealias LunarEclipseDetails = com.khushu.engine.astronomy.LunarEclipseDetails
 typealias SolarEvent = com.khushu.engine.astronomy.SolarEvent
 typealias SolarEventType = com.khushu.engine.astronomy.SolarEventType
 typealias SolarEvents = com.khushu.engine.astronomy.SolarEvents

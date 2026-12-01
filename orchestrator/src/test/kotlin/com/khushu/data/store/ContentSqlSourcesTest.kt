@@ -60,9 +60,15 @@ class ContentSqlSourcesTest {
     @Test fun eventsLoad() = runTest {
         assumeTrue(have)
         JdbcSqlStore(File(packsRoot, "content.db")).use { s ->
-            val ev = SqlEventsSource(s).all()
-            assertEquals(11, ev.size)
+            val src = SqlEventsSource(s)
+            val ev = src.all()
+            assertTrue(ev.size >= 50, "expected >= 50 curated events, got ${ev.size}")
+            assertEquals(19, ev.count { it.packId == "khushu-core-islamic-events" })
             assertTrue(ev.all { it.hijriMonth in 1..12 })
+            assertTrue(src.packs().size >= 3)
+            assertTrue(src.localizations().size >= 200)
+            assertTrue(src.monthNames().size >= 23)
+            assertTrue(!src.countryHijriDataset().isEmpty)
         }
     }
 
