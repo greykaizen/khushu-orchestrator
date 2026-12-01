@@ -60,6 +60,7 @@ data class NotificationSoundSpec(
     val kind: NotificationSoundKind = NotificationSoundKind.SYSTEM_DEFAULT,
     val adhanEntryId: String = "",
     val customSoundId: String = "",
+    val bypassSilent: Boolean = false,
 )
 
 /** Logical channel keys mapped by the Android runtime to localized NotificationChannels. */
