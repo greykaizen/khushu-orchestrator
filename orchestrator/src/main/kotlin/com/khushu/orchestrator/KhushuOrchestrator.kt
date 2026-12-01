@@ -275,6 +275,9 @@ class KhushuOrchestrator(
     /** Pure notification schedule planner + deep-link/push contracts — see [NotificationNamespace]. */
     val notifications = NotificationNamespace(this)
 
+    /** Zakat al-mal, fitrana, hawl, ushr, livestock, and annual overview — see [ZakatNamespace]. */
+    val zakat = ZakatNamespace(this)
+
     /**
      * Release SQLite connections and any closeable data-layer state on process
      * teardown. The data layer's close runs ON the single SQLite thread — an

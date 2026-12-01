@@ -45,8 +45,9 @@ Hosts add **one** coordinate and receive both libraries transitively.
 | `dua` | `daySections(now)` via DayModel | slot windows from anchors | section content lists |
 | `calendar` | `eventsFor(range, zone, params)` | `calendar.hijri` / events | `islamicEvents` display entries |
 | `mushaf` | `renderablePage / renderableAyah / prefetchPages` | `mushaf` fit/measure/layout math | `atlas` bundles + `pageLines` + surah-header metadata |
+| `zakat` | `annualOverview(...)` / `hawlFacts(...)` | `Zakat.mal` / `fitrana` / `ZakatRules` + `CalendarConfiguration` | — (host-supplied assets + persisted settings) |
 
-Deliberately absent: sunnah (data-only), zakat/tasbih (values are host-supplied parameters), adhan catalog (no engine join). See `docs/orchestrator-plan.md` for the full design, donor port map (QuranApp/SunnahApp), and the mushaf typed-line model (surah-name/bismillah lines are decoration slots for the host, not atlas glyphs).
+Deliberately absent: sunnah (data-only), tasbih (values are host-supplied parameters), adhan catalog (no engine join). See `docs/orchestrator-plan.md` for the full design, donor port map (QuranApp/SunnahApp), and the mushaf typed-line model (surah-name/bismillah lines are decoration slots for the host, not atlas glyphs).
 
 ## 5. DayModel contract
 
